@@ -218,31 +218,36 @@ events:
     end: 2027-11-26
 
   # --- 冬期 ---
+  - name: 冬期一斉休業
+    type: vacation
+    classes_held: false
+    start: 2027-12-22
+    end: 2028-01-05
+
   - name: 敬老の日（9/20）の振替休講日
     type: school_holiday
     classes_held: false
     date: 2027-12-28
-
-  - name: 冬期一斉休業
-    type: vacation
-    classes_held: false
-    start: 2027-12-29
-    end: 2028-01-05
 
   - name: 元日
     type: national_holiday
     classes_held: false
     date: 2028-01-01
 
-  - name: 授業回調整（休講日）
-    type: academic
-    classes_held: false
-    date: 2028-01-06
-
   - name: 成人の日
     type: national_holiday
     classes_held: false
     date: 2028-01-10
+
+  - name: 授業回調整（冬期）
+    type: vacation
+    classes_held: false
+    date: 2028-01-06
+
+  - name: 授業回調整（冬期）
+    type: vacation
+    classes_held: false
+    date: 2028-01-11
 
   - name: 大学入学共通テスト準備
     type: academic
