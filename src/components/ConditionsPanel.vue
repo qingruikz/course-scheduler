@@ -36,7 +36,7 @@
               class="dropdown-item"
               @click="onSettingsMenuExport"
             >
-              設定をエクスポート
+              設定をエクスポート<span class="export-year">（{{ storeSelectedYear }}年度）</span>
             </button>
             <button type="button" class="dropdown-item" @click="triggerImport">
               設定をインポート
@@ -166,14 +166,7 @@
             })
           "
         >
-          <option value="1学期">1学期</option>
-          <option value="2学期">2学期</option>
-          <option value="3学期">3学期</option>
-          <option value="4学期">4学期</option>
-          <option value="前期">前期</option>
-          <option value="後期">後期</option>
-          <option value="夏期集中授業期間">夏期集中授業期間</option>
-          <option value="春季集中授業期間">春季集中授業期間</option>
+          <option v-for="term in semesters" :key="term" :value="term">{{ term }}</option>
         </select>
         <p class="calendar-info" v-if="semesterPeriod">
           期間: {{ formatPeriodDateShort(semesterPeriod.start) }} ～
@@ -411,6 +404,7 @@ import type {
   DeliveryMode,
   ClassSlot,
 } from "../types";
+import { semesters, isIntensive } from "../utils/academicDate";
 import { defaultClassSlot } from "../types";
 import DeliveryIcon from "./DeliveryIcon.vue";
 import { PERIOD_TIMES } from "../utils/periodTimes";
@@ -433,7 +427,6 @@ const emit = defineEmits<{
   (e: "export-settings", result: { success: boolean }): void;
   (e: "import-settings", jsonText: string): void;
   (e: "confirm-remove-subject", name: string): void;
-  (e: "year-change", year: number | null): void;
 }>();
 
 const settingsStore = useSettingsStore();
@@ -457,10 +450,7 @@ const classSlots = computed(
 );
 
 /** 夏期・春季集中授業期間のときは集中授業モード（授業回数以下のUIを非表示） */
-const isIntensiveSemester = computed(() => {
-  const s = selectedSemester.value;
-  return s === "夏期集中授業期間" || s === "春季集中授業期間";
-});
+const isIntensiveSemester = computed(() => isIntensive(selectedSemester.value));
 
 const semesterPeriod = computed(() => {
   if (!props.yearData) return null;
@@ -485,7 +475,8 @@ const subjectInputValue = ref("");
 const showSubjectDropdown = ref(false);
 const subjectInputRef = ref<HTMLInputElement | null>(null);
 const subjectExportError = ref(false);
-let subjectBlurTimer: ReturnType<typeof setTimeout> | null = null;
+let readId = 0;
+watch(storeSelectedYear, () => { readId++; }, { flush: "sync" });
 const showSettingsMenu = ref(false);
 const importFileInputRef = ref<HTMLInputElement | null>(null);
 const openDeliveryDropdownIdx = ref<number | null>(null);
@@ -527,16 +518,13 @@ function onSubjectInputFocus() {
 function onSubjectInputBlur(e: FocusEvent) {
   const next = e.relatedTarget as HTMLElement | null;
   if (next?.closest?.(".subject-dropdown")) return;
-  if (subjectBlurTimer) clearTimeout(subjectBlurTimer);
-  subjectBlurTimer = setTimeout(() => {
-    subjectBlurTimer = null;
-    showSubjectDropdown.value = false;
-    onSubjectBlur();
-  }, 150);
+  showSubjectDropdown.value = false;
+  onSubjectBlur();
 }
 
 function onSubjectBlur() {
   const trimmed = subjectInputValue.value.trim();
+  subjectInputValue.value = trimmed;
   if (trimmed === "") {
     settingsStore.setCurrentSubject("");
     return;
@@ -550,8 +538,7 @@ function onSubjectBlur() {
 
 function onYearChange(year: number | null) {
   if (year != null && !isNaN(year)) {
-    settingsStore.selectedYear = year;
-    emit("year-change", year);
+    settingsStore.selectYear(year);
   }
 }
 
@@ -576,11 +563,16 @@ function onImportFileChange(e: Event) {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+  const request = ++readId;
   const reader = new FileReader();
-  reader.onload = () => {
-    emit("import-settings", reader.result as string);
+  reader.onerror = reader.onabort = () => {
+    if (request === readId) window.alert("ファイルを読み込めませんでした。");
   };
-  reader.readAsText(file, "UTF-8");
+  reader.onload = () => {
+    if (request === readId) emit("import-settings", reader.result as string);
+  };
+  try { reader.readAsText(file, "UTF-8"); }
+  catch { window.alert("ファイルを読み込めませんでした。"); }
   input.value = "";
 }
 

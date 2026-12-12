@@ -1,3 +1,4 @@
+import { isIntensive, legacyDate, semesterName } from "./academicDate";
 import pako from "pako";
 import type {
   SemesterOption,
@@ -14,6 +15,9 @@ import type {
 /** URL に載せる科目 ICS 用ペイロード */
 export interface ScheduleIcsPayload {
   type: "schedule";
+  subject?: string;
+  snapshot?: string[];
+  localSchedule?: ScheduleItem[];
   year: number;
   semester: SemesterOption;
   courseDays: CourseDays;
@@ -66,31 +70,13 @@ function base64UrlEncodeBytes(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** 日付文字列を URL 用に YYYY-MM-DD に正規化。「2026年08月18日（火）」→ "2026-08-18" */
-function toIsoDateStr(s: string | null | undefined): string | undefined {
-  if (s == null || typeof s !== "string" || !s.trim()) return undefined;
-  const trimmed = s.trim();
-  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
-  if (isoMatch) {
-    const [, y, m, d] = isoMatch;
-    return `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}`;
-  }
-  const jpMatch = /^(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(trimmed);
-  if (jpMatch) {
-    const [, y, m, d] = jpMatch;
-    return `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}`;
-  }
-  return trimmed;
-}
-
-/** URL/QR 用に schedule ペイロードを短縮：slots の dateStr を ISO にし、intensiveSchedule を省略 */
 function normalizeSchedulePayloadForUrl(p: ScheduleIcsPayload): ScheduleIcsPayload {
   const slots = p.icsExportOptions?.slots?.map((slot) => {
-    const dateStr = toIsoDateStr(slot.dateStr) ?? slot.dateStr;
+    const dateStr = slot.dateStr ? legacyDate(slot.dateStr) : undefined;
     return { ...slot, dateStr };
   }) ?? [];
   const icsExportOptions = { ...p.icsExportOptions, slots };
-  const { intensiveSchedule: _, ...rest } = p;
+  const { intensiveSchedule: _, localSchedule: _local, ...rest } = p;
   return { ...rest, icsExportOptions };
 }
 
@@ -137,9 +123,35 @@ export function decodePayload(q: string): IcsPayload | null {
     }
     const data = JSON.parse(json) as unknown;
     if (!data || typeof data !== "object") return null;
+    const version = (data as {version?: number}).version;
+    if (version !== undefined && version !== 1 && version !== 2) return null;
     const type = (data as { type?: string }).type;
-    if (type === "schedule") return migrateSchedulePayloadToV2(data);
-    if (type === "calendar") return data as CalendarIcsPayload;
+    if (type === "schedule") {
+      const p = migrateSchedulePayloadToV2(data);
+      p.semester = semesterName(p.semester);
+      delete p.localSchedule;
+      if (!Array.isArray(p.icsExportOptions?.slots) || !p.icsExportOptions.slots.length ||
+          ![7,14].includes(p.courseDays) || !Number.isInteger(p.year)) return null;
+      if (typeof p.icsExportOptions.subjectName !== "string" || !p.icsExportOptions.subjectName.trim()
+          || ![1,2].includes(p.classesPerWeek) || p.classSlots.length !== p.classesPerWeek
+          || p.classSlots.some(s => !s || !Number.isInteger(s.dayOfWeek) || s.dayOfWeek < 0 || s.dayOfWeek > 6 ||
+            !["online","on-demand","face-to-face"].includes(s.deliveryType))) return null;
+      const opts = p.icsExportOptions;
+      if ((opts.customMemo != null && typeof opts.customMemo !== "string") ||
+          (opts.reminder1Minutes != null && ![5,15,30,60,120,1440,2880].includes(opts.reminder1Minutes)) ||
+          opts.slots.some(s => !s || (s.room != null && typeof s.room !== "string") ||
+            (s.period !== null && (!Number.isInteger(s.period) || s.period < 1 || s.period > 7)) ||
+            (s.deliveryType && !["face-to-face","online","on-demand"].includes(s.deliveryType)))) return null;
+      if (!isIntensive(p.semester) && p.icsExportOptions.slots.length !== p.classSlots.length) return null;
+      if (p.icsExportOptions.slots.some((s,i) => !s || isIntensive(p.semester) !== !!s.dateStr ||
+          (!isIntensive(p.semester) && s.dayOfWeek !== p.classSlots[i]?.dayOfWeek))) return null;
+      return normalizeSchedulePayloadForUrl(p);
+    }
+    const calendar = data as CalendarIcsPayload;
+    if (type === "calendar" && Number.isInteger(calendar.year) &&
+        ["false","both"].includes(calendar.calendarIcsOptions?.classesHeldFilter) &&
+        Array.isArray(calendar.calendarIcsOptions?.includeTypes) && calendar.calendarIcsOptions.includeTypes.length)
+      return data as CalendarIcsPayload;
     return null;
   } catch {
     return null;

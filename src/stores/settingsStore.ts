@@ -1,3 +1,6 @@
+import type { ScheduleItem } from "../types";
+import { semesterName, isIntensive, legacyDate } from "../utils/academicDate";
+import { validTimes } from "../utils/icsOptions";
 import { defineStore } from "pinia";
 import type {
   SubjectSettings,
@@ -50,73 +53,187 @@ function ensureSubjectSettingsV2(
   } as SubjectSettings;
 }
 
+export interface CourseResult {
+  signature: string;
+  rows: ScheduleItem[];
+  manual: boolean;
+}
+
+function emptyYear() {
+  const subjectSettings: Record<string, SubjectSettings> = Object.create(null);
+  subjectSettings[""] = defaultSubjectSettings();
+  return {
+    subjectList: [] as string[],
+    currentSubject: "",
+    subjectSettings,
+    failures: Object.create(null) as Record<string, { signature: string; message: string }>,
+    results: Object.create(null) as Record<string, CourseResult>,
+    calendarIcsOptions: null as CalendarEventsIcsOptions | null,
+  };
+}
+export type YearSettings = ReturnType<typeof emptyYear>;
+
+export function signature(s: SubjectSettings) {
+  return JSON.stringify([s.semester, s.courseDays, isIntensive(s.semester) ? null :
+    s.classSlots.map(slot => [slot.dayOfWeek, slot.deliveryType, slot.period])]);
+}
+
+export function failureFor(year: YearSettings, name: string) {
+  const failed = year.failures[name];
+  const settings = year.subjectSettings[name];
+  return failed && settings && failed.signature === signature(settings) ? failed.message : "";
+}
+
+export function validResult(year: YearSettings, name: string) {
+  if (failureFor(year, name)) return undefined;
+  const result = year.results[name];
+  const settings = year.subjectSettings[name];
+  return result && settings && result.signature === signature(settings) ? result : undefined;
+}
+
+function checkSubject(s: SubjectSettings | null, name: string) {
+  function invalid(field: string): never {
+    throw new Error((name || "空") + " の設定が不正です: " + field);
+  }
+  if (!s) return invalid("科目");
+  try { s.semester = semesterName(s.semester); } catch { invalid("学期"); }
+  if (![7,14].includes(s.courseDays)) invalid("授業回数");
+  if (![1,2].includes(s.classesPerWeek) || s.classSlots.length !== s.classesPerWeek)
+    invalid("週の回数");
+  const modes = ["face-to-face", "online", "on-demand"];
+  const periods = new Set<string>();
+  for (const slot of s.classSlots) {
+    if (!slot || !modes.includes(slot.deliveryType)) invalid("実施方法");
+    if (!Number.isInteger(slot.dayOfWeek) || slot.dayOfWeek < 0 || slot.dayOfWeek > 6) invalid("曜日");
+    if (slot.deliveryType === "on-demand") {
+      delete slot.period;
+      continue;
+    }
+    if (!slot.period || !Number.isInteger(slot.period) || slot.period < 1 || slot.period > 7) invalid("時限");
+    const key = slot.dayOfWeek + "/" + slot.period;
+    if (periods.has(key) && !isIntensive(s.semester)) invalid("時限の重複");
+    periods.add(key);
+  }
+  const opt = s.icsExportOptions;
+  if (opt != null) {
+    if ((opt.addDeliveryToSummary != null && typeof opt.addDeliveryToSummary !== "boolean") || !Array.isArray(opt.slots) || !opt.slots.length || typeof opt.subjectName !== "string" ||
+        (opt.customMemo != null && typeof opt.customMemo !== "string") ||
+        (opt.reminder1Minutes != null && ![5,15,30,60,120,1440,2880].includes(opt.reminder1Minutes)))
+      invalid("カレンダー設定");
+    for (const slot of opt.slots) {
+      if (!slot || !Number.isInteger(slot.dayOfWeek) || slot.dayOfWeek < 0 || slot.dayOfWeek > 6 ||
+          (slot.sourceKey != null && typeof slot.sourceKey !== "string") ||
+          [slot.addToCalendar,slot.odAllDay].some(v => v != null && typeof v !== "boolean") ||
+          typeof slot.room !== "string" || (slot.deliveryType && !modes.includes(slot.deliveryType)) ||
+          (slot.period === null ? !validTimes(slot.customStart, slot.customEnd) :
+            !Number.isInteger(slot.period) || slot.period < 1 || slot.period > 7)) invalid("カレンダー時限");
+      if (slot.dateStr != null) {
+        try { slot.dateStr = legacyDate(slot.dateStr); } catch { invalid("授業日"); }
+      }
+    }
+  }
+  return cloneSubjectSettings(s);
+}
+
+function parseSettings(json: string, currentYear: number, available: number[]) {
+  const d = JSON.parse(json) as SettingsExport;
+  if (!d || ![1, SETTINGS_EXPORT_VERSION].includes(d.version)) throw new Error("未対応の設定ファイルです。");
+  const year = d.selectedYear === undefined ? currentYear : d.selectedYear;
+  if (!available.includes(year)) throw new Error("対象年度の学年暦がありません: " + year);
+  if (!Array.isArray(d.subjectList) || new Set(d.subjectList).size !== d.subjectList.length ||
+      d.subjectList.some(name => typeof name !== "string" || !name.trim() || name !== name.trim()) ||
+      (d.currentSubject !== "" && !d.subjectList.includes(d.currentSubject)) ||
+      !d.subjectSettings || typeof d.subjectSettings !== "object" || Array.isArray(d.subjectSettings))
+    throw new Error("科目一覧が不正です。");
+  const entry = emptyYear();
+  entry.subjectList = d.subjectList;
+  entry.currentSubject = d.currentSubject;
+  for (const name of [...d.subjectList, ""]) {
+    if (!Object.prototype.hasOwnProperty.call(d.subjectSettings, name)) {
+      if (!name) continue;
+      throw new Error(name + " の設定がありません。");
+    }
+    const raw = d.subjectSettings[name] as unknown as Record<string, unknown>;
+    if (d.version === 2 && (!Array.isArray(raw?.classSlots) || !raw.classSlots.length))
+      throw new Error((name || "空") + " の設定が不正です: 授業枠");
+    entry.subjectSettings[name] = checkSubject(ensureSubjectSettingsV2(raw), name);
+  }
+  const calendar = d.calendarIcsOptions;
+  if (calendar != null) {
+    const types = ["national_holiday","school_holiday","academic","event","vacation"];
+    if (!Array.isArray(calendar.includeTypes) || calendar.includeTypes.some(t => !types.includes(t)) ||
+        !["false","both"].includes(calendar.classesHeldFilter) ||
+        (calendar.reminderMinutes != null && ![1440,2880].includes(calendar.reminderMinutes)) ||
+        (calendar.customMemo != null && typeof calendar.customMemo !== "string"))
+      throw new Error("学年暦の出力設定が不正です。");
+    entry.calendarIcsOptions = calendar;
+  }
+  return { year, entry };
+}
+
 export const useSettingsStore = defineStore("settings", {
-  state: () => {
-    const empty = defaultSubjectSettings();
-    return {
-      subjectList: [] as string[],
-      currentSubject: "" as string,
-      subjectSettings: { "": cloneSubjectSettings(empty) } as Record<
-        string,
-        SubjectSettings
-      >,
-      calendarIcsOptions: null as CalendarEventsIcsOptions | null,
-      selectedYear: undefined as number | undefined,
-    };
-  },
-
+  state: () => ({
+    selectedYear: 0,
+    years: { 0: emptyYear() } as Record<number, YearSettings>,
+  }),
   getters: {
-    currentSubjectSettings(state): SubjectSettings {
-      const cur = state.currentSubject;
-      return (
-        state.subjectSettings[cur] ?? cloneSubjectSettings(defaultSubjectSettings())
-      );
-    },
+    active: state => state.years[state.selectedYear]!,
+    subjectList(): string[] { return this.active.subjectList; },
+    currentSubject(): string { return this.active.currentSubject; },
+    subjectSettings(): YearSettings["subjectSettings"] { return this.active.subjectSettings; },
+    calendarIcsOptions(): CalendarEventsIcsOptions | null { return this.active.calendarIcsOptions; },
+    currentSubjectSettings(): SubjectSettings { return this.subjectSettings[this.currentSubject]!; },
+    result(): CourseResult | undefined { return validResult(this.active, this.currentSubject); },
   },
-
   actions: {
-    setCurrentSubject(id: string) {
-      this.currentSubject = id;
-      if (!(id in this.subjectSettings)) {
-        const from = this.subjectSettings[""] ?? defaultSubjectSettings();
-        this.subjectSettings[id] = cloneSubjectSettings(from);
-      }
+    selectYear(year: number) {
+      this.years[year] ??= emptyYear();
+      this.selectedYear = year;
     },
-
+    failSchedule(message: string) {
+      this.active.failures[this.currentSubject] = { signature: signature(this.currentSubjectSettings), message };
+    },
+    saveSchedule(rows: ScheduleItem[]) {
+      delete this.active.failures[this.currentSubject];
+      const s = this.currentSubjectSettings;
+      this.active.results[this.currentSubject] = { rows, signature: signature(s), manual: isIntensive(s.semester) };
+    },
+    setCurrentSubject(name: string) {
+      if (this.subjectSettings[name]) this.active.currentSubject = name;
+    },
     addSubject(name: string) {
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      if (this.subjectList.includes(trimmed)) {
-        this.currentSubject = trimmed;
-        return;
+      const key = name.trim();
+      if (!key || this.subjectList.includes(key)) return this.setCurrentSubject(key);
+      const s = cloneSubjectSettings(this.currentSubjectSettings);
+      this.subjectList.push(key);
+      if (this.currentSubject === "") {
+        const draft = this.active.results[""];
+        if (draft) this.active.results[key] = draft;
+        delete this.active.results[""];
+        const failure = this.active.failures[""];
+        if (failure) this.active.failures[key] = failure;
+        delete this.active.failures[""];
+        this.subjectSettings[""] = defaultSubjectSettings();
+        if (s.icsExportOptions) s.icsExportOptions.subjectName = key;
+      } else {
+        delete s.icsExportOptions;
       }
-      this.subjectList.push(trimmed);
-      const from =
-        this.subjectSettings[this.currentSubject] ?? defaultSubjectSettings();
-      this.subjectSettings[trimmed] = cloneSubjectSettings(from);
-      this.currentSubject = trimmed;
+      this.subjectSettings[key] = s;
+      this.active.currentSubject = key;
     },
-
     removeSubject(name: string) {
-      this.subjectList = this.subjectList.filter((s) => s !== name);
+      if (!name || !this.subjectList.includes(name)) return;
+      if (this.currentSubject === name) this.active.currentSubject = "";
+      this.active.subjectList = this.subjectList.filter(s => s !== name);
       delete this.subjectSettings[name];
-      if (this.currentSubject === name) this.currentSubject = "";
+      delete this.active.results[name];
+      delete this.active.failures[name];
     },
-
     patchCurrentSubjectSettings(partial: Partial<SubjectSettings>) {
-      const cur = this.currentSubject;
-      const existing = this.subjectSettings[cur];
-      const base = existing ?? defaultSubjectSettings();
-      const next: SubjectSettings = {
-        ...base,
-        ...partial,
-        classSlots: partial.classSlots ?? base.classSlots,
-      };
-      this.subjectSettings[cur] = next;
+      this.subjectSettings[this.currentSubject] = { ...this.currentSubjectSettings, ...partial };
     },
-
     setCalendarIcsOptions(options: CalendarEventsIcsOptions) {
-      this.calendarIcsOptions = { ...options };
+      this.active.calendarIcsOptions = { ...options };
     },
 
     exportToJson() {
@@ -124,7 +241,7 @@ export const useSettingsStore = defineStore("settings", {
         version: SETTINGS_EXPORT_VERSION,
         subjectList: [...this.subjectList],
         currentSubject: this.currentSubject,
-        subjectSettings: {} as Record<string, SubjectSettings>,
+        subjectSettings: Object.create(null) as Record<string, SubjectSettings>,
         calendarIcsOptions: this.calendarIcsOptions
           ? { ...this.calendarIcsOptions }
           : null,
@@ -146,50 +263,15 @@ export const useSettingsStore = defineStore("settings", {
       URL.revokeObjectURL(url);
     },
 
-    importFromJson(json: string): { success: boolean; error?: string } {
+    importFromJson(json: string, available: number[], approve: (year: number, names: string[]) => boolean) {
       try {
-        const data = JSON.parse(json) as unknown;
-        if (!data || typeof data !== "object")
-          return { success: false, error: "無効なJSONです。" };
-        const v = (data as { version?: number }).version;
-        if (v !== 1 && v !== SETTINGS_EXPORT_VERSION)
-          return {
-            success: false,
-            error: `未対応の設定バージョンです（version: ${v}）。`,
-          };
-        const d = data as SettingsExport;
-        if (!Array.isArray(d.subjectList) || typeof d.currentSubject !== "string")
-          return { success: false, error: "必須フィールドがありません。" };
-        this.subjectList = [...d.subjectList];
-        this.currentSubject = d.currentSubject;
-        this.subjectSettings = {};
-        if (d.subjectSettings && typeof d.subjectSettings === "object") {
-          for (const key of Object.keys(d.subjectSettings)) {
-            const s = d.subjectSettings[key] as unknown as Record<
-              string,
-              unknown
-            >;
-            const migrated = ensureSubjectSettingsV2(s ?? {});
-            if (migrated)
-              this.subjectSettings[key] = cloneSubjectSettings(migrated);
-          }
-        }
-        if (!this.subjectSettings[""]) {
-          this.subjectSettings[""] = cloneSubjectSettings(
-            defaultSubjectSettings(),
-          );
-        }
-        this.calendarIcsOptions =
-          d.calendarIcsOptions && typeof d.calendarIcsOptions === "object"
-            ? (d.calendarIcsOptions as CalendarEventsIcsOptions)
-            : null;
-        if (typeof d.selectedYear === "number") this.selectedYear = d.selectedYear;
+        const { year, entry } = parseSettings(json, this.selectedYear, available);
+        if (!approve(year, entry.subjectList)) return { success: false };
+        this.years[year] = entry;
+        this.selectedYear = year;
         return { success: true };
-      } catch (e) {
-        return {
-          success: false,
-          error: e instanceof Error ? e.message : "読み込みに失敗しました。",
-        };
+      } catch (error) {
+        return { success: false, error: (error as Error).message };
       }
     },
   },

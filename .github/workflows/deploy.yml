@@ -25,22 +25,32 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 8
+          version: 10.18.2
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22.20.0"
           cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify calendar and scheduling rules
+        run: pnpm test
 
       - name: Type check
         run: pnpm type-check
 
       - name: Build
         run: pnpm build-only
+
+      - name: Check offline build and run Chrome acceptance tests
+        run: |
+          pnpm build:single --outDir .temp/offline-ci
+          node tests/check-offline.mjs .temp/offline-ci/index.html
+          pnpm test:e2e
+          OFFLINE_HTML=.temp/offline-ci/index.html pnpm test:e2e --grep isolated
 
       - name: Copy index.html to 404.html for SPA fallback
         run: cp ./dist/index.html ./dist/404.html

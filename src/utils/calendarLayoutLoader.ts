@@ -1,3 +1,4 @@
+import { inspectLayout } from "./mapperLayout";
 import type { CalendarLayout } from "../types";
 
 const layoutModules = import.meta.glob<{ default: CalendarLayout }>(
@@ -41,6 +42,8 @@ export async function loadCalendarLayout(
   try {
     const data = await module.loader();
     const layout = (data as { default: CalendarLayout }).default;
+    if (layout.year !== year || !Object.keys(layout.months).length) return null;
+    inspectLayout(layout);
     cache.set(year, layout);
     return layout;
   } catch {

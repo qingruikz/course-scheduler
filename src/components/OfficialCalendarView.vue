@@ -47,7 +47,7 @@
                       day.dayDisplayInfo
                         ? day.dayDisplayInfo.isHoliday
                           ? `（休講）${day.dayDisplayInfo.reason ?? ''}`
-                          : `第${day.dayDisplayInfo.classNumberDisplay}回`
+                          : day.dayDisplayInfo.delivery
                         : ''
                     "
                     @click="
@@ -72,9 +72,7 @@
                         </template>
                         <template v-else>
                           <DeliveryIcon
-                            :mode="
-                              day.dayDisplayInfo.deliveryMode ?? 'face-to-face'
-                            "
+                            v-for="mode in day.dayDisplayInfo.modes" :key="mode" :mode="mode"
                             :size="14"
                             class="marker-icon"
                           />
@@ -103,7 +101,8 @@ import { computed } from "vue";
 import type { ScheduleItem, CalendarLayout, MonthLayout } from "../types";
 import DeliveryIcon from "./DeliveryIcon.vue";
 import { formatDateShort } from "../utils/scheduleGenerator";
-import { formatClassNumbersDisplay } from "../utils/scheduleDisplay";
+import { getDayDisplayInfo, calendarIndex, monthRange, orderMonths } from "../utils/scheduleDisplay";
+import { parseDate } from "../utils/academicDate";
 
 const props = withDefaults(
   defineProps<{
@@ -133,82 +132,11 @@ const emit = defineEmits<{
 
 const weekdays = ["日", "月", "火", "水", "木", "金", "土"];
 
-function getDayDisplayInfo(items: ScheduleItem[] | undefined) {
-  if (!items?.length) return null;
-  const classes = items.filter((i) => !i.isHoliday && i.classNumber != null);
-  const holidayItem = items.find((i) => i.isHoliday);
-  if (holidayItem) {
-    return { isHoliday: true as const, reason: holidayItem.holidayReason };
-  }
-  if (classes.length === 0) return null;
-  const classNumbers = classes.map((i) => i.classNumber!);
-  return {
-    isHoliday: false as const,
-    classNumberDisplay: formatClassNumbersDisplay(classNumbers),
-    deliveryMode: classes[0]!.deliveryMode,
-    dateStr: classes[0]!.dateStr,
-  };
-}
-
-const highlightedDates = computed(() => {
-  return new Set(props.schedule.map((item) => formatDateShort(item.date)));
-});
-const holidayDates = computed(() => {
-  return new Set(
-    props.schedule
-      .filter((item) => item.isHoliday)
-      .map((item) => formatDateShort(item.date)),
-  );
-});
-const holidayReasons = computed(() => {
-  const map = new Map<string, string>();
-  props.schedule
-    .filter((item) => item.isHoliday && item.holidayReason)
-    .forEach((item) => {
-      map.set(formatDateShort(item.date), item.holidayReason!);
-    });
-  return map;
-});
-const scheduleInfo = computed(() => {
-  const map = new Map<string, ScheduleItem[]>();
-  props.schedule.forEach((item) => {
-    const dateStr = formatDateShort(item.date);
-    const existing = map.get(dateStr) ?? [];
-    existing.push(item);
-    map.set(dateStr, existing);
-  });
-  return map;
-});
-
 const displayedMonths = computed(() => {
-  let minDate: Date;
-  let maxDate: Date;
-
-  const layoutYear = props.layout?.year;
-  if (!props.limitToSemester && layoutYear != null) {
-    minDate = new Date(layoutYear, 3, 1);
-    maxDate = new Date(layoutYear + 1, 2, 31);
-  } else if (props.emptyDisplayRange?.start && props.emptyDisplayRange?.end) {
-    minDate = new Date(props.emptyDisplayRange.start);
-    maxDate = new Date(props.emptyDisplayRange.end);
-  } else if (props.schedule.length > 0) {
-    const dates = props.schedule.map((item) => item.date);
-    minDate = new Date(Math.min(...dates.map((d) => d.getTime())));
-    maxDate = new Date(Math.max(...dates.map((d) => d.getTime())));
-  } else {
-    return [];
-  }
-
-  let endYear = maxDate.getFullYear();
-  let endMonth = maxDate.getMonth();
-  if (props.limitToSemester) {
-    if (endMonth < 11) {
-      endMonth += 1;
-    } else {
-      endMonth = 0;
-      endYear += 1;
-    }
-  }
+  const range = monthRange(props.layout?.year, props.limitToSemester, props.schedule, props.emptyDisplayRange);
+  if (!range) return [];
+  const { minDate, endYear, endMonth } = range;
+  const cell = calendarIndex(props.schedule);
   type DayCell = {
     day: number;
     dateStr?: string;
@@ -239,13 +167,12 @@ const displayedMonths = computed(() => {
     if (
       ml &&
       ml.leadingBlanks != null &&
-      ml.firstCellDate &&
-      !Number.isNaN(new Date(ml.firstCellDate).getTime())
+      ml.firstCellDate
     ) {
       const totalCells = 7 * (ml.rowCount ?? 5);
       const leadingBlanks = Math.max(0, Math.min(6, ml.leadingBlanks));
       const trailingBlanks = Math.max(0, Math.min(6, ml.trailingBlanks ?? 0));
-      const firstDate = new Date(ml.firstCellDate);
+      const firstDate = parseDate(ml.firstCellDate);
       for (let i = 0; i < totalCells; i++) {
         if (i < leadingBlanks || i >= totalCells - trailingBlanks) {
           days.push({ day: 0, isHighlighted: false, isHoliday: false });
@@ -253,19 +180,7 @@ const displayedMonths = computed(() => {
           const d = new Date(firstDate);
           d.setDate(d.getDate() + (i - leadingBlanks));
           const dateStr = formatDateShort(d);
-          const isHoliday = holidayDates.value.has(dateStr);
-          const items = scheduleInfo.value.get(dateStr);
-          days.push({
-            day: d.getDate(),
-            dateStr,
-            isHighlighted: highlightedDates.value.has(dateStr),
-            isHoliday,
-            holidayReason: isHoliday
-              ? holidayReasons.value.get(dateStr)
-              : undefined,
-            scheduleInfo: items,
-            dayDisplayInfo: getDayDisplayInfo(items),
-          });
+          days.push(cell(d.getDate(), dateStr));
         }
       }
     } else {
@@ -278,19 +193,7 @@ const displayedMonths = computed(() => {
       for (let day = 1; day <= lastDay.getDate(); day++) {
         const date = new Date(year, month, day);
         const dateStr = formatDateShort(date);
-        const isHoliday = holidayDates.value.has(dateStr);
-        const items = scheduleInfo.value.get(dateStr);
-        days.push({
-          day,
-          dateStr,
-          isHighlighted: highlightedDates.value.has(dateStr),
-          isHoliday,
-          holidayReason: isHoliday
-            ? holidayReasons.value.get(dateStr)
-            : undefined,
-          scheduleInfo: items,
-          dayDisplayInfo: getDayDisplayInfo(items),
-        });
+        days.push(cell(day, dateStr));
       }
     }
     months.push({
@@ -307,54 +210,12 @@ const displayedMonths = computed(() => {
     }
   }
 
-  // 学年暦背景時：表示範囲内でいずれの格子にも割り当てられていない日付があればコンソールに報錯
-  if (props.layout?.year != null && months.length > 0) {
-    const assignedDateStrs = new Set<string>();
-    for (const m of months) {
-      for (const cell of m.days) {
-        if (cell.dateStr) assignedDateStrs.add(cell.dateStr);
-      }
-    }
-    const last = months[months.length - 1]!;
-    const lastDayOfMonth = new Date(last.year, last.month, 0).getDate();
-    const rangeEnd = new Date(last.year, last.month - 1, lastDayOfMonth);
-    const rangeStart = new Date(
-      minDate.getFullYear(),
-      minDate.getMonth(),
-      minDate.getDate(),
-    );
-    const missing: string[] = [];
-    const d = new Date(rangeStart);
-    while (d <= rangeEnd) {
-      const dateStr = formatDateShort(new Date(d.getTime()));
-      if (!assignedDateStrs.has(dateStr)) missing.push(dateStr);
-      d.setDate(d.getDate() + 1);
-    }
-    if (missing.length > 0) {
-      console.error(
-        "[学年暦背景] 表示範囲内に日付が割り当てられていないセルがあります:",
-        missing.length,
-        "日分",
-        missing.slice(0, 20),
-        missing.length > 20 ? `… 他 ${missing.length - 20} 日` : "",
-      );
-    }
-  }
 
   return months;
 });
 
 /** グリッド表示用：上→下、左→右の順（列優先）に並べ替え */
-const reorderedMonths = computed(() => {
-  const m = displayedMonths.value;
-  const cols = props.twoColumns ? 2 : 1;
-  if (m.length === 0) return m;
-  const numRows = Math.ceil(m.length / cols);
-  return Array.from(
-    { length: m.length },
-    (_, i) => m[Math.floor(i / cols) + (i % cols) * numRows]!,
-  );
-});
+const reorderedMonths = computed(() => orderMonths(displayedMonths.value, props.twoColumns));
 
 function getMonthLayout(month: number): MonthLayout | undefined {
   return props.layout?.months[String(month)];
@@ -382,7 +243,7 @@ function dayClickDate(
   month: { year: number; month: number },
   day: { day: number; dateStr?: string },
 ): Date {
-  if (day.dateStr) return new Date(day.dateStr);
+  if (day.dateStr) return parseDate(day.dateStr);
   return new Date(month.year, month.month - 1, day.day);
 }
 
@@ -398,6 +259,7 @@ function formatDayDate(
   return `${month.year}/${month.month}/${day.day}`;
 }
 
+declare const __CALENDAR_IMAGES__: Record<string, string>;
 const baseUrl = import.meta.env.BASE_URL || "/";
 
 /** 画像全体のアスペクト比（幅/高さ）。未指定時は A4 縦（210/297）を仮定。 */
@@ -409,7 +271,7 @@ function monthCardStyle(month: number) {
   const b = ml.monthBox;
   const imgPath = props.layout.images[ml.imageId];
   if (!imgPath) return {};
-  const url = imgPath.startsWith("http") ? imgPath : baseUrl + imgPath;
+  const url = __CALENDAR_IMAGES__[imgPath] ?? (imgPath.startsWith("http") ? imgPath : baseUrl + imgPath);
   const sizeX = 100 / b.width;
   const sizeY = 100 / b.height;
   // CSS: offset = (container - image) * (percent/100)。画像上の (x,y) を容器の (0,0) に合わせる => percent = -100*x/(width-1) 等

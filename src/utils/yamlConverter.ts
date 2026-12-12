@@ -32,31 +32,29 @@ interface YamlYearData {
   events: YamlEvent[];
 }
 
-/**
- * 日付値を文字列形式（YYYY-MM-DD）に変換
- */
-function ensureDateString(date: string | Date | unknown): string {
-  if (typeof date === "string") {
-    return date;
-  }
-  if (date instanceof Date) {
-    return formatDate(date);
-  }
-  // その他の型の場合は文字列に変換を試みる
-  return String(date);
+import { dateRange, parseDate, semesterName, semesters as requiredTerms } from "./academicDate";
+
+function ensureDateString(value: unknown): string {
+  const key = value instanceof Date ? value.toISOString().slice(0, 10) : String(value);
+  parseDate(key);
+  return key;
 }
 
-/**
- * 単一のYAML年度データをYearData形式に変換
- */
 function convertYamlYearData(yamlData: YamlYearData): YearData {
   const semesters: { [key: string]: [string, string] } = {};
   for (const [key, value] of Object.entries(yamlData.semesters)) {
     // YAMLパーサーが日付をDateオブジェクトとして解析する可能性があるため、文字列に変換
     const start = ensureDateString(value.start);
     const end = ensureDateString(value.end);
-    semesters[key] = [start, end];
+    const term = semesterName(key);
+    const previous = semesters[term];
+    if (start > end || (previous && (previous[0] !== start || previous[1] !== end)))
+      throw new Error(yamlData.year + "年度の期間が不正です: " + term);
+    semesters[term] = [start, end];
   }
+
+  const missing = requiredTerms.filter(name => !semesters[name]);
+  if (missing.length) throw new Error(yamlData.year + "年度の期間がありません: " + missing.join("、"));
 
   // classes_held === false のイベントのみ休講日（nonClassDays）に追加。type の vacation は「长期休暇」の意味
   const nonClassDays: CalendarEvent[] = [];
@@ -66,17 +64,20 @@ function convertYamlYearData(yamlData: YamlYearData): YearData {
     let dates: string[];
     let start: string | undefined;
     let end: string | undefined;
-    if (event.date) {
+    if (typeof event.classes_held !== "boolean" ||
+        !["academic","school_holiday","national_holiday","event","vacation"].includes(event.type))
+      throw new Error(yamlData.year + "年度のイベント設定が不正です: " + event.name);
+    if (event.date && !event.start && !event.end) {
       const dateStr = ensureDateString(event.date);
       dates = [dateStr];
-    } else if (event.start && event.end) {
+    } else if (!event.date && event.start && event.end) {
       const startStr = ensureDateString(event.start);
       const endStr = ensureDateString(event.end);
-      dates = generateDateRange(startStr, endStr);
+      dates = dateRange(startStr, endStr);
       start = startStr;
       end = endStr;
     } else {
-      continue;
+      throw new Error("イベントの日付が不正です: " + event.name);
     }
 
     const calendarEvent: CalendarEvent = {
@@ -94,50 +95,17 @@ function convertYamlYearData(yamlData: YamlYearData): YearData {
 
   return {
     year: yamlData.year,
+    createdAt: yamlData.created_at && ensureDateString(yamlData.created_at),
+    updatedAt: yamlData.updated_at && ensureDateString(yamlData.updated_at),
     semesters,
     vacations: nonClassDays,
     events: allEvents,
   };
 }
 
-/**
- * 日付範囲内のすべての日付を生成
- */
-function generateDateRange(start: string, end: string): string[] {
-  const dates: string[] = [];
-  const startDate = new Date(start);
-  const endDate = new Date(end);
-
-  let currentDate = new Date(startDate);
-  while (currentDate <= endDate) {
-    dates.push(formatDate(currentDate));
-    currentDate.setDate(currentDate.getDate() + 1);
-  }
-
-  return dates;
-}
-
-/**
- * 日付をYYYY-MM-DD形式にフォーマット
- */
-function formatDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-/**
- * 複数のYAML年度データをCalendarData形式にマージ
- *
- * @param yamlDataArray - YAML年度データの配列
- *   各要素は YamlYearData 型で、year フィールドに年度が含まれる
- *   例: [{ year: 2025, semesters: {...}, events: [...] }, { year: 2026, ... }]
- *
- * @returns CalendarData - 統合されたカレンダーデータ
- */
 export function convertYamlToCalendarData(
   yamlDataArray: YamlYearData[],
+  onInvalid?: (message: string) => void,
 ): CalendarData {
   const years: { [year: string]: YearData } = {};
 
@@ -150,22 +118,14 @@ export function convertYamlToCalendarData(
         `警告: 年度 ${yearStr} のデータが重複しています。後から読み込まれたデータで上書きされます。`,
       );
     }
-    years[yearStr] = convertYamlYearData(yamlData);
+    try {
+      years[yearStr] = convertYamlYearData(yamlData);
+    } catch (error) {
+      const message = yearStr + "年度: " + (error as Error).message;
+      if (!onInvalid) throw new Error(message);
+      onInvalid(message);
+    }
   }
 
-  const defaultDate =
-    new Date().toISOString().split("T")[0] ||
-    new Date().toISOString().substring(0, 10);
-  const createdAt = ensureDateString(
-    yamlDataArray.find((d) => d.created_at)?.created_at ?? defaultDate,
-  );
-  const updatedAt = ensureDateString(
-    yamlDataArray.find((d) => d.updated_at)?.updated_at ?? defaultDate,
-  );
-
-  return {
-    createdAt,
-    updatedAt,
-    years,
-  };
+  return { years };
 }

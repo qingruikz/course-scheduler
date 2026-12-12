@@ -1,0 +1,51 @@
+import { beforeEach, expect, test } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { useSettingsStore } from "../src/stores/settingsStore";
+import { defaultSubjectSettings } from "../src/types";
+beforeEach(() => { setActivePinia(createPinia()); });
+test("draft, switch, stale result, new subject and annual isolation", () => {
+  const s = useSettingsStore();
+  s.selectYear(2026);
+  s.patchCurrentSubjectSettings({semester:"夏期集中授業期間"});
+  s.saveSchedule([]);
+  s.addSubject("数学");
+  expect(s.result?.manual).toBe(true);
+  s.patchCurrentSubjectSettings({courseDays:14});
+  expect(s.result).toBeUndefined();
+  s.patchCurrentSubjectSettings({courseDays:7,icsExportOptions:{subjectName:"A", slots:[], reminder1Minutes:null}});
+  expect(s.result?.manual).toBe(true);
+  s.addSubject("B");
+  expect(s.result).toBeUndefined();
+  expect(s.currentSubjectSettings.icsExportOptions).toBeUndefined();
+  s.setCurrentSubject("数学");
+  s.selectYear(2027);
+  expect(s.subjectList).toEqual([]);
+  s.addSubject("数学");
+  s.removeSubject("数学");
+  s.selectYear(2026);
+  expect(s.currentSubjectSettings.icsExportOptions?.subjectName).toBe("A");
+  expect(s.result?.manual).toBe(true);
+});
+test("validate and confirm the entire replacement before writing", () => {
+  const s = useSettingsStore();
+  s.selectYear(2027);
+  s.addSubject("A");
+  s.saveSchedule([]);
+  const before = JSON.stringify(s.$state);
+  const file = {version:2,selectedYear:2026,subjectList:["B"],currentSubject:"B",subjectSettings:{B:defaultSubjectSettings()}};
+  const apply = (data:unknown, ok=true) => s.importFromJson(JSON.stringify(data),[2026,2027],()=>ok).success;
+  for (const invalid of [{selectedYear:2025},{subjectList:["B","B"]},{subjectSettings:{B:{...defaultSubjectSettings(),icsExportOptions:{subjectName:"B"}}}},
+    {subjectSettings:{B:{...defaultSubjectSettings(),classSlots:[]}}},{currentSubject:"C"}])
+    expect(apply({...file,...invalid})).toBe(false);
+  expect(s.importFromJson("{",[2027],()=>true).success).toBe(false);
+  expect(apply(file,false)).toBe(false);
+  expect(JSON.stringify(s.$state)).toBe(before);
+  expect(apply(file)).toBe(true);
+  expect(s.selectedYear).toBe(2026);
+  expect(s.result).toBeUndefined();
+  expect(apply({...file,version:1,selectedYear:undefined, subjectSettings:{B:{semester:"春期集中授業期間",selectedDaysOfWeek:[2]}}})).toBe(true);
+  expect(s.currentSubjectSettings.semester).toBe("春季集中授業期間");
+  s.selectYear(2027);
+  expect(JSON.stringify(s.$state)).toContain('"A"');
+  expect(s.result).toBeDefined();
+});

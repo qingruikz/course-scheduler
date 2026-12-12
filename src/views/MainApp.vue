@@ -8,21 +8,34 @@
       @calendar-mapper="onAdminMenuCalendarMapper"
     />
 
-    <div class="main-container">
+    <nav aria-label="表示切替" class="view-switch">
+      <button :aria-pressed="!allSubjects" @click="allSubjects = false">科目別</button>
+      <button :aria-pressed="allSubjects" @click="allSubjects = true">全科目</button>
+      <select v-if="allSubjects" aria-label="年度" :value="storeSelectedYear"
+        @change="settingsStore.selectYear(Number(($event.target as HTMLSelectElement).value))">
+        <option v-for="year in availableYears" :key="year" :value="year">{{ year }}年度{{ previewCalendarYears.includes(year) ? '（プレビュー）' : '' }}</option>
+      </select>
+    </nav>
+    <AllSubjectsView v-if="allSubjects" :key="storeSelectedYear" v-model:week="week"
+      @select="settingsStore.setCurrentSubject($event); allSubjects = false" />
+    <div v-show="!allSubjects" class="main-container">
       <ConditionsPanel
         :available-years="availableYears"
         :preview-years="previewCalendarYears"
         :year-data="currentYearData"
         :created-at="createdAt"
         :updated-at="updatedAt"
-        @generate="generateSchedule"
+        @generate="generateSchedule()"
         @export-settings="onConditionsExportSettings"
         @import-settings="onConditionsImportSettings"
         @confirm-remove-subject="confirmRemoveSubject"
-        @year-change="onYearChangeFromConditions"
+
       />
 
       <div class="right-panel">
+        <p v-if="settingsStore.active.results[currentSubject] && !settingsStore.result" role="status">
+          条件が変わりました。再生成するか、元の条件に戻してください。
+        </p>
         <div class="right-content-grid">
           <ScheduleListSection
             :schedule="schedule"
@@ -141,18 +154,10 @@
                 }}）の公式カレンダー配置がありません。
               </p>
               <p class="hint">
-                年度を 2026 に合わせるか、<code
-                  >src/data/calendar_layout_<wbr />{{
-                    storeSelectedYear
-                  }}.json</code
-                >
-                または
-                <code
-                  >public/data/calendar_layout_<wbr />{{
-                    storeSelectedYear
-                  }}.json</code
-                >
-                を配置してください。画像は <code>public/</code> に置きます。
+                学年暦背景をオフにすると通常のカレンダーが使えます。
+                配置は <code>src/data/calendar_layout_{{ storeSelectedYear }}.json</code>
+                または <code>src/data/calendar_layout_{{ storeSelectedYear }}_preview.json</code>、
+                画像は <code>public/</code> に置きます。
               </p>
             </div>
           </div>
@@ -194,6 +199,7 @@
       :initial-calendar-target="calendarAddModalTarget"
       :initial-payload="calendarAddModalPayload"
       @close="closeCalendarAddModal"
+      @save-exclusions="saveExclusions"
       @download-ics="onCalendarAddDownloadIcs"
     />
     <!-- 集中授業：授業日程追加モーダル -->
@@ -270,6 +276,7 @@ import IntensiveCourseAddModal from "../components/IntensiveCourseAddModal.vue";
 import MessageNotification from "../components/MessageNotification.vue";
 import { useRoute, useRouter } from "vue-router";
 import { decodePayload } from "../utils/icsPayload";
+import { isIntensive } from "../utils/academicDate";
 import { downloadIcsFromPayload } from "../utils/icsDownload";
 import type { IcsExportOptions, CalendarEventsIcsOptions } from "../types";
 import { convertYamlToCalendarData } from "../utils/yamlConverter";
@@ -279,6 +286,9 @@ import {
 } from "../utils/calendarLayoutLoader";
 import type { CalendarLayout } from "../types";
 
+import AllSubjectsView from "../components/AllSubjectsView.vue";
+const allSubjects = ref(false);
+const week = ref("");
 const route = useRoute();
 const router = useRouter();
 const settingsStore = useSettingsStore();
@@ -289,7 +299,7 @@ const {
 } = storeToRefs(settingsStore);
 
 const calendarData = ref<CalendarData | null>(null);
-const currentYearData = ref<YearData | null>(null);
+const currentYearData = computed<YearData | null>(() => calendarData.value?.years[storeSelectedYear.value] ?? null);
 const availableYears = ref<number[]>([]);
 const previewCalendarDataYears = ref<number[]>([]);
 const previewCalendarYears = computed(() =>
@@ -304,8 +314,8 @@ const selectedYearIsPreview = computed(
     storeSelectedYear.value != null &&
     previewCalendarYears.value.includes(storeSelectedYear.value),
 );
-const createdAt = ref<string>("");
-const updatedAt = ref<string>("");
+const createdAt = computed(() => currentYearData.value?.createdAt ?? "");
+const updatedAt = computed(() => currentYearData.value?.updatedAt ?? "");
 const showCalendarAddModal = ref(false);
 const calendarAddModalSource = ref<"schedule" | "calendar">("schedule");
 const calendarAddModalInitialStep = ref(0);
@@ -391,13 +401,12 @@ const classSlots = computed(
   () => settingsStore.currentSubjectSettings.classSlots,
 );
 /** 夏期・春季集中授業期間のときは集中授業モード */
-const isIntensiveSemester = computed(() => {
-  const s = selectedSemester.value;
-  return s === "夏期集中授業期間" || s === "春季集中授業期間";
+const isIntensiveSemester = computed(() => isIntensive(selectedSemester.value));
+const schedule = computed<ScheduleItem[]>({
+  get: () => settingsStore.result?.rows ?? [],
+  set: rows => settingsStore.saveSchedule(rows),
 });
-const schedule = ref<ScheduleItem[]>([]);
-/** 集中授業モードで「スケジュールを生成」を押したあとの空リスト表示用 */
-const isIntensiveEmptyState = ref(false);
+const isIntensiveEmptyState = computed(() => !!settingsStore.result?.manual);
 /** 集中授業で必要な残り回数（表示用）。空状態時は courseDays、追加ごとに減る */
 const intensiveRemaining = computed(() =>
   isIntensiveEmptyState.value
@@ -419,15 +428,7 @@ const intensiveOverCount = computed(() =>
     : 0,
 );
 /** 集中授業で「スケジュールを生成」を押した時点の学期範囲（カレンダー表示用。学期を切り替えても再生成まで変えない） */
-const intensiveEmptyDisplayRange = ref<{ start: string; end: string } | null>(
-  null,
-);
-watch(selectedSemester, (s) => {
-  if (s !== "夏期集中授業期間" && s !== "春季集中授業期間") {
-    isIntensiveEmptyState.value = false;
-    intensiveEmptyDisplayRange.value = null;
-  }
-});
+const intensiveEmptyDisplayRange = computed(() => isIntensiveEmptyState.value ? semesterPeriod.value : null);
 const OFFICIAL_CALENDAR_URL =
   "https://www.musashino-u.ac.jp/student-life/campus_life/calendar.html";
 const deliveryPopover = ref<{
@@ -509,7 +510,7 @@ async function loadCalendarData() {
       .map(([year]) => year);
 
     // YAML データを CalendarData 形式に変換（年度は YAML データ内の year フィールドから読み込まれる）
-    calendarData.value = convertYamlToCalendarData(yamlDataArray);
+    calendarData.value = convertYamlToCalendarData(yamlDataArray, message => showNotification(message, "error", 8000));
 
     if (calendarData.value) {
       // 利用可能な年度を計算
@@ -517,16 +518,10 @@ async function loadCalendarData() {
         .map((y) => parseInt(y))
         .sort((a, b) => b - a);
 
-      // 作成日・更新日を取得
-      createdAt.value = calendarData.value.createdAt || "";
-      updatedAt.value = calendarData.value.updatedAt || "";
-
       // 最新年度（最大値）をデフォルトとして設定
       if (availableYears.value.length > 0) {
         const latestYear = Math.max(...availableYears.value);
-        settingsStore.selectedYear = latestYear;
-        // デフォルト年度のデータを設定
-        updateCurrentYearData(latestYear);
+        if (!availableYears.value.includes(storeSelectedYear.value)) settingsStore.selectYear(latestYear);
       } else {
         console.warn("利用可能な年度データがありません。");
       }
@@ -539,31 +534,17 @@ async function loadCalendarData() {
   }
 }
 
-function updateCurrentYearData(year: number) {
-  if (calendarData.value && calendarData.value.years[year.toString()]) {
-    const yearData = calendarData.value.years[year.toString()];
-    currentYearData.value = yearData ?? null;
-  } else {
-    currentYearData.value = null;
-  }
-}
-
-function onYearChange() {
-  const year = storeSelectedYear.value;
-  if (year != null) updateCurrentYearData(year);
-  // 年度が変わったらスケジュールをクリア
-  schedule.value = [];
-  loadCalendarLayoutForYear(year ?? 0);
-}
-
-async function loadCalendarLayoutForYear(year: number) {
+let layoutRequest = 0;
+watch(storeSelectedYear, async year => {
+  week.value = "";
+  const request = ++layoutRequest;
   calendarLayout.value = null;
   if (!year) return;
-  const layout = await loadCalendarLayout(year);
-  if (storeSelectedYear.value === year) {
-    calendarLayout.value = layout;
-  }
-}
+  const layout = await loadCalendarLayout(year).catch(() => null);
+  if (request !== layoutRequest) return;
+  calendarLayout.value = layout;
+  if (!layout) showNotification("背景を読み込めません。通常のカレンダーをご利用ください。", "warning");
+}, { immediate: true });
 
 const showRemoveSubjectConfirm = ref(false);
 const subjectToRemove = ref<string | null>(null);
@@ -571,8 +552,9 @@ const subjectToRemove = ref<string | null>(null);
 const showIntensiveResetConfirm = ref(false);
 
 function onConfirmIntensiveReset() {
-  schedule.value = [];
+  if (!showIntensiveResetConfirm.value) return;
   showIntensiveResetConfirm.value = false;
+  generateSchedule(true);
 }
 
 function confirmRemoveSubject(name: string) {
@@ -583,9 +565,7 @@ function confirmRemoveSubject(name: string) {
 function onConfirmRemoveSubject() {
   const name = subjectToRemove.value;
   if (name == null) return;
-  const wasCurrent = settingsStore.currentSubject === name;
   settingsStore.removeSubject(name);
-  if (wasCurrent) schedule.value = [];
   showRemoveSubjectConfirm.value = false;
   subjectToRemove.value = null;
 }
@@ -628,34 +608,51 @@ function onAdminMenuAddCalendar() {
 
 function onConditionsExportSettings(result: { success: boolean }) {
   if (result.success) {
-    showNotification("設定をエクスポートしました。", "success");
+    showNotification(storeSelectedYear.value + "年度の設定をエクスポートしました。", "success");
   } else {
     showNotification("保存前に科目名を入力してください。", "error");
   }
 }
 
 function onConditionsImportSettings(jsonText: string) {
-  const result = settingsStore.importFromJson(jsonText);
-  if (result.success) {
-    showNotification("設定を復元しました。", "success");
-    const year = settingsStore.selectedYear;
-    if (year != null && availableYears.value.includes(year)) {
-      updateCurrentYearData(year);
-    }
-  } else {
-    showNotification(result.error ?? "復元に失敗しました。", "error");
-  }
+  const result = settingsStore.importFromJson(jsonText, availableYears.value, (year, names) => {
+    const previous = settingsStore.years[year];
+    const manual = Object.entries(previous?.results ?? {})
+      .filter(([, result]) => result.manual && result.rows.length)
+      .map(([name]) => name || "未指定");
+    return window.confirm(`${year}年度の設定と日程を置き換えますか？\n現在：${previous?.subjectList.join("、") || "なし"}\n読み込み：${names.join("、") || "なし"}\n消去される手入力：${manual.join("、") || "なし"}`);
+  });
+  if (result.success) showNotification("設定を復元しました。", "success");
+  else if (result.error) showNotification(result.error, "error");
 }
 
-function onYearChangeFromConditions(year: number | null) {
-  if (year != null) updateCurrentYearData(year);
-  schedule.value = [];
-  loadCalendarLayoutForYear(year ?? 0);
+// A dialog must never apply a previous subject's export to a new result.
+watch([storeSelectedYear, currentSubject, () => settingsStore.result, () => settingsStore.active], () => {
+  if (showCalendarAddModal.value && !calendarAddModalPayload.value) closeCalendarAddModal();
+}, { flush: "sync" });
+
+function saveExclusions(options: import("../types").IcsExportOptions) {
+  settingsStore.patchCurrentSubjectSettings({ icsExportOptions: options });
+  showNotification("配信をすべて除外しました。出力対象がないためダウンロードしません。", "warning");
 }
 
 function onCalendarAddDownloadIcs(
   payload: import("../utils/icsPayload").IcsPayload,
 ) {
+  if (!calendarAddModalPayload.value &&
+      (payload.year !== storeSelectedYear.value || (payload.type === "schedule" &&
+        (!settingsStore.result || payload.localSchedule !== schedule.value)))) {
+    closeCalendarAddModal();
+    showNotification("日程が変わりました。設定を開き直してください。", "warning");
+    return;
+  }
+  try {
+    if (!downloadIcsFromPayload(payload, calendarData.value)) throw new Error("対象年度の学年暦がありません。");
+  } catch (error) {
+    showNotification((error as Error).message, "error");
+    return;
+  }
+  if (calendarAddModalPayload.value) return;
   if (payload.type === "schedule") {
     settingsStore.patchCurrentSubjectSettings({
       icsExportOptions: payload.icsExportOptions,
@@ -663,21 +660,15 @@ function onCalendarAddDownloadIcs(
   } else {
     settingsStore.setCalendarIcsOptions(payload.calendarIcsOptions);
   }
-  if (!downloadIcsFromPayload(payload, calendarData.value)) {
-    showNotification(
-      "カレンダーデータを読み込んでから再度お試しください。",
-      "error",
-    );
-  }
 }
 
 function checkCalendarModalUrlParams() {
   const action = route.query.action as string | undefined;
   const target = route.query.target as string | undefined;
   const q = route.query.q as string | undefined;
-  if (action === "calendar_modal" && q) {
+  if (action === "calendar_modal" && typeof q === "string") {
     const decoded = decodePayload(q);
-    if (decoded) {
+    if (decoded && availableYears.value.includes(decoded.year)) {
       const validTarget =
         target === "apple" ||
         target === "google" ||
@@ -698,6 +689,8 @@ function checkCalendarModalUrlParams() {
         ...rest
       } = route.query as Record<string, string>;
       router.replace({ path: route.path, query: rest });
+    } else {
+      showNotification("リンクが無効か、対象年度の学年暦がありません。", "error");
     }
   }
 }
@@ -713,7 +706,6 @@ watch(
 onMounted(async () => {
   // 統合されたcalendar_data.jsonを読み込む
   await loadCalendarData();
-  await loadCalendarLayoutForYear(storeSelectedYear.value ?? 0);
 
   checkCalendarModalUrlParams();
 });
@@ -726,7 +718,8 @@ function validateRtSlotUniqueness(): boolean {
   const rtSlots = classSlots.value.filter(isRealtime);
   const seen = new Set<string>();
   for (const s of rtSlots) {
-    const key = `${s.dayOfWeek}-${s.period ?? 1}`;
+    if (!s.period || s.period < 1 || s.period > 7) return false;
+    const key = `${s.dayOfWeek}-${s.period}`;
     if (seen.has(key)) return false;
     seen.add(key);
   }
@@ -756,7 +749,7 @@ const intensiveAddModalExistingOnDate = computed(() => {
   const d = intensiveAddModalDate.value;
   if (!d) return [];
   const str = formatDateShort(d);
-  return schedule.value.filter((i) => formatDateShort(i.date) === str);
+  return schedule.value.filter((i) => i.dateKey === str);
 });
 
 function onIntensiveAddConfirm(payloads: {
@@ -766,11 +759,16 @@ function onIntensiveAddConfirm(payloads: {
   const d = intensiveAddModalDate.value;
   if (!d) return;
   const dateStr = formatDateShort(d);
-  const rest = schedule.value.filter((i) => formatDateShort(i.date) !== dateStr);
+  if (payloads.some(p => p.deliveryMode !== "on-demand" && (!p.period || p.period < 1 || p.period > 7))) {
+    showNotification("時限を確認してください。","error");
+    return;
+  }
+  const rest = schedule.value.filter((i) => i.dateKey !== dateStr);
   const classCount = rest.filter((i) => !i.isHoliday).length;
   const newItems: ScheduleItem[] = payloads.map((payload, i) => {
     const item: ScheduleItem = {
       date: new Date(d.getTime()),
+      dateKey: dateStr,
       dateStr: formatDate(d),
       dayOfWeek: DAY_NAMES_FULL[d.getDay()] ?? "不明",
       classNumber: classCount + i + 1,
@@ -781,7 +779,7 @@ function onIntensiveAddConfirm(payloads: {
       payload.deliveryMode === "face-to-face" ||
       payload.deliveryMode === "online"
     ) {
-      const p = payload.period ?? 1;
+      const p = payload.period;
       item.period = p as 1 | 2 | 3 | 4 | 5 | 6 | 7;
     }
     return item;
@@ -801,39 +799,38 @@ function onIntensiveAddConfirm(payloads: {
 }
 
 function onIntensiveAddDeleteAll() {
-  const d = intensiveAddModalDate.value;
-  if (!d) return;
-  const dateStr = formatDateShort(d);
-  schedule.value = schedule.value
-    .filter((i) => formatDateShort(i.date) !== dateStr)
-    .slice();
-  let n = 0;
-  for (const item of schedule.value) {
-    if (!item.isHoliday) {
-      n++;
-      item.classNumber = n;
-    }
-  }
-  showIntensiveAddModal.value = false;
-  intensiveAddModalDate.value = null;
+  onIntensiveAddConfirm([]);
 }
 
-function generateSchedule() {
+watch([storeSelectedYear, currentSubject, () => settingsStore.currentSubjectSettings], () => {
+  showIntensiveResetConfirm.value = false;
+  showIntensiveAddModal.value = false;
+  intensiveAddModalDate.value = null;
+  showRemoveSubjectConfirm.value = false;
+});
+
+function generateSchedule(approved = false) {
   if (!currentYearData.value) {
     showNotification("学年暦データの読み込みに失敗しました。", "error");
     return;
   }
 
+  if (!semesterPeriod.value) {
+    showNotification("学期の期間が設定されていません。", "error");
+    return;
+  }
+  const prior = settingsStore.active.results[currentSubject.value];
+  if (!approved && prior?.manual && prior.rows.length) {
+    showIntensiveResetConfirm.value = true;
+    return;
+  }
   if (isIntensiveSemester.value) {
     schedule.value = [];
-    isIntensiveEmptyState.value = true;
-    const period = semesterPeriod.value;
-    intensiveEmptyDisplayRange.value =
-      period != null ? { start: period.start, end: period.end } : null;
     return;
   }
 
   if (!validateRtSlotUniqueness()) {
+    settingsStore.failSchedule("曜日・時限が重複しています。");
     showNotification("リアルタイム授業の曜日・時限が重複しています。", "error");
     return;
   }
@@ -844,7 +841,6 @@ function generateSchedule() {
     return;
   }
 
-  isIntensiveEmptyState.value = false;
   try {
     if (!currentYearData.value) {
       showNotification("年度データが読み込まれていません。", "error");
@@ -859,6 +855,7 @@ function generateSchedule() {
     );
     schedule.value = result;
   } catch (error) {
+    settingsStore.failSchedule((error as Error).message);
     if (error instanceof ScheduleGenerationError) {
       showNotification((error as Error).message, "error", 4000);
       return;
@@ -1067,6 +1064,9 @@ function hideDeliveryPopover() {
   margin: 6px 0 0 0;
 }
 
+.view-switch { display:flex; align-items:center; gap:4px; margin-bottom:8px; flex-wrap:wrap; }
+.view-switch button, .view-switch select { background:white; color:#16476c; border:1px solid #adbfce; border-radius:6px; padding:7px 14px; cursor:pointer; }
+.view-switch button[aria-pressed=true] { color:white; background:#1463a2; border-color:#1463a2; }
 .main-container {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);

@@ -1,3 +1,5 @@
+import { isIntensive, dateKey, legacyDate, parseDate } from "./academicDate";
+import { validTimes } from "./icsOptions";
 import * as XLSX from "xlsx";
 import type {
   ScheduleItem,
@@ -134,34 +136,23 @@ export function exportToJSON(
 
 /** ICS の値で改行・バックスラッシュをエスケープ */
 function escapeIcsValue(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n");
+  return s.replace(/\\/g, "\\\\").replace(/\r\n?|\n/g, "\\n").replace(/[,;]/g, char => "\\" + char);
 }
 
-/** 長い行を RFC 5545 に従い折り返す（75 文字ごと）。\\n の途中で切らない */
 function foldLine(line: string): string {
-  const max = 75;
-  if (line.length <= max) return line;
-  const parts: string[] = [];
-  let i = 0;
-  while (i < line.length) {
-    let end = Math.min(i + max, line.length);
-    if (end < line.length && line[end - 1] === "\\") {
-      end -= 1;
+  const encoder = new TextEncoder();
+  let folded = "";
+  let length = 0;
+  for (const char of line) {
+    const size = encoder.encode(char).length;
+    if (length + size > 75) {
+      folded += "\r\n ";
+      length = 1;
     }
-    parts.push(line.slice(i, end));
-    i = end;
+    folded += char;
+    length += size;
   }
-  return parts.join("\r\n ");
-}
-
-/** DESCRIPTION 用：改行を \\n にし、折り返しは改行の直後のみ（\\n を壊さない） */
-function formatDescriptionFolded(descriptionBody: string): string {
-  const escaped = escapeIcsValue(descriptionBody);
-  const segments = escaped.split("\\n");
-  if (segments.length === 1) return foldLine(`DESCRIPTION:${escaped}`);
-  const first = `DESCRIPTION:${segments[0]}`;
-  const rest = segments.slice(1).map((s) => " \\n" + s);
-  return [first, ...rest].join("\r\n");
+  return folded;
 }
 
 function pad2(n: number): string {
@@ -180,6 +171,9 @@ function formatIcsDateTime(d: Date, timeStr: string): string {
 }
 
 function getStartEndForSlot(slot: IcsSlot): { start: string; end: string } {
+  if (slot.period === null && !validTimes(slot.customStart, slot.customEnd))
+    throw new Error("時刻が不正です。");
+  if (slot.period !== null && !PERIOD_TIMES_MAP[slot.period]) throw new Error("時限が不正です。");
   const fromMap =
     slot.period !== null ? PERIOD_TIMES_MAP[slot.period] : undefined;
   if (fromMap) {
@@ -222,20 +216,6 @@ function getLocationForSlot(slot: IcsSlot): string {
   return room || "";
 }
 
-/** LOCATION 「（火4）教室」形式。dateStr ありの場合は「（YYYY/MM/DD）教室」。教室は getLocationForSlot で算出。対面で教室未入力の場合は空（(月1) 等を出さない） */
-function slotLocationPart(slot: IcsSlot): string {
-  const location = getLocationForSlot(slot);
-  if (!location) return "";
-  if (slot.dateStr) {
-    const [y, m, d] = slot.dateStr.split("-");
-    return `（${y}/${Number(m)}/${Number(d)}）${location}`;
-  }
-  const dayShort = DAY_NAMES[slot.dayOfWeek];
-  const periodStr = slot.period !== null ? String(slot.period) : "?";
-  return `（${dayShort}${periodStr}）${location}`;
-}
-
-/** VALARM の TRIGGER 文字列（開始前） */
 function alarmTrigger(minutes: number): string {
   if (minutes >= 1440) {
     const days = Math.round(minutes / 1440);
@@ -249,160 +229,85 @@ export function sanitizeFilename(name: string): string {
   return name.replace(/[/\\:*?"<>|]/g, "").trim() || "schedule";
 }
 
-/** 課表 ICS の Blob を生成（ダウンロード頁・デスクトップ共用） */
-export function buildScheduleIcsBlob(
-  schedule: ScheduleItem[],
-  options: IcsExportOptions,
-  semester: SemesterOption,
-  classSlots?: ClassSlot[],
-): Blob {
-  const classItems = schedule.filter((item) => !item.isHoliday);
-  const slots = options.slots;
-  const isIntensive = slots.length > 0 && slots[0]?.dateStr != null;
+export interface CourseCalendar {
+  schedule: ScheduleItem[];
+  options: IcsExportOptions;
+  semester: SemesterOption;
+  year: number;
+  subject: string;
+}
 
-  const lines: string[] = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//Course Scheduler//JA",
-    "CALSCALE:GREGORIAN",
-  ];
+function eventId(parts: (string | number)[]) {
+  return encodeURIComponent(JSON.stringify(parts)) + "@course-scheduler";
+}
 
-  const reminders = [options.reminder1Minutes].filter(
-    (m): m is number => typeof m === "number",
-  );
-  const customMemo = options.customMemo?.trim();
-
-  if (isIntensive) {
-    for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
-      const slot = slots[slotIndex];
-      if (!slot?.dateStr) continue;
-      if (slot.addToCalendar === false) continue;
-
-      const eventDate = new Date(slot.dateStr + "T12:00:00");
-      const { start, end } = getStartEndForSlot(slot);
-      const dtStart = formatIcsDateTime(eventDate, start);
-      const dtEnd = formatIcsDateTime(eventDate, end);
-      const timeLimitLine = slotTimeLabel(slot);
-      const locationForDesc = getLocationForSlot(slot);
-      const courseInfoLines = [
-        "【講義情報】",
-        `科目名　　：${options.subjectName}`,
-        `日付・時限：${timeLimitLine}`,
-        `教室　　　：${locationForDesc}`,
-      ];
-      const descriptionBody = customMemo
-        ? courseInfoLines.join("\n") + "\n\n" + customMemo
-        : courseInfoLines.join("\n");
-
-      const uid = `course-scheduler-${options.subjectName}-${slot.dateStr}-${slotIndex}`;
-      const summarySuffix =
-        options.addDeliveryToSummary &&
-        deliveryTypeSummarySuffix(slot.deliveryType as DeliveryMode | undefined)
-          ? `（${deliveryTypeSummarySuffix(slot.deliveryType as DeliveryMode | undefined)}）`
-          : "";
-      const summary = `${options.subjectName}${summarySuffix}`;
-      lines.push("BEGIN:VEVENT");
-      lines.push(`UID:${uid}`);
-      lines.push(`DTSTART:${dtStart}`);
-      lines.push(`DTEND:${dtEnd}`);
-      lines.push(`SUMMARY:${escapeIcsValue(summary)}`);
-      lines.push(`LOCATION:${escapeIcsValue(getLocationForSlot(slot))}`);
-      const descFolded = formatDescriptionFolded(descriptionBody);
-      lines.push(...descFolded.split("\r\n"));
-      for (const min of reminders) {
-        lines.push("BEGIN:VALARM");
-        lines.push("ACTION:DISPLAY");
-        lines.push(`TRIGGER:${alarmTrigger(min)}`);
-        lines.push("END:VALARM");
+function appendCourse(lines: string[], course: CourseCalendar) {
+  const { options, semester, schedule, subject, year } = course;
+  const dated = isIntensive(semester);
+  if (!options.slots.length || options.slots.some(slot => dated !== !!slot.dateStr))
+    throw new Error(subject + " の日付が不正です。");
+  const occurrences = new Map<string, number>();
+  const classes = schedule.filter(item => !item.isHoliday);
+  for (const [index, slot] of options.slots.entries()) {
+    const mode = slot.deliveryType;
+    if (mode === "on-demand" && slot.addToCalendar === false) continue;
+    const dates = dated
+      ? [parseDate(legacyDate(slot.dateStr ?? ""))]
+      : classes.filter(item => item.slotIndex === index).map(item => item.date);
+    if (!dates.length) continue;
+    const first = dates[0]!;
+    const last = dates[dates.length - 1]!;
+    const { start, end } = getStartEndForSlot(slot);
+    if (!validTimes(start, end)) throw new Error(subject + " の授業時間が不正です。");
+    const location = getLocationForSlot(slot);
+    const suffix = options.addDeliveryToSummary && mode ? "（" + deliveryTypeSummarySuffix(mode) + "）" : "";
+    const description = [
+      "【講義情報】", "科目名　　：" + options.subjectName,
+      (dated ? "日付・時限：" : "曜日・時限：" + semester) + slotTimeLabel(slot),
+      "教室　　　：" + location,
+    ].join("\n") + (options.customMemo?.trim() ? "\n\n" + options.customMemo.trim() : "");
+    const key = slot.sourceKey ?? String(index);
+    const ordinal = occurrences.get(key) ?? 0;
+    occurrences.set(key, ordinal + 1);
+    const identity = dated ? [dateKey(first), key, ordinal] : [index];
+    lines.push("BEGIN:VEVENT",
+      "UID:" + eventId(["class", year, semester, subject, ...identity]),
+      "DTSTART:" + formatIcsDateTime(first, start),
+      "DTEND:" + formatIcsDateTime(first, end));
+    if (!dated) {
+      lines.push("RRULE:FREQ=WEEKLY;BYDAY=" + BYDAY_ICS[first.getDay()] + ";UNTIL=" + formatIcsDateTime(last, start));
+      const actual = new Set(dates.map(dateKey));
+      for (const d = new Date(first); d < last; d.setDate(d.getDate() + 7)) {
+        if (!actual.has(dateKey(d))) lines.push("EXDATE:" + formatIcsDateTime(d, start));
       }
-      lines.push("END:VEVENT");
     }
-  } else {
-    const locationLine = slots.map(slotLocationPart).filter(Boolean).join(", ");
-    const timeLimitLine = slots.map(slotTimeLabel).join("+");
-    const courseInfoLines = [
-      "【講義情報】",
-      `科目名　　：${options.subjectName}`,
-      `曜日・時限：${semester}${timeLimitLine}`,
-      `教室　　　：${locationLine}`,
-    ];
-    const descriptionBody = customMemo
-      ? courseInfoLines.join("\n") + "\n\n" + customMemo
-      : courseInfoLines.join("\n");
-    const holidayItems = schedule.filter((item) => item.isHoliday);
-
-    for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
-      const slot = slots[slotIndex];
-      if (!slot) continue;
-      const classSlot = classSlots?.[slotIndex];
-      const isOd = classSlot?.deliveryType === "on-demand";
-      if (isOd && slot.addToCalendar === false) continue;
-
-      const dow = slot.dayOfWeek;
-      const classDatesForSlot = classItems.filter(
-        (item) => (item.date.getDay() as DayOfWeek) === dow,
-      );
-      if (classDatesForSlot.length === 0) continue;
-
-      const firstDate = classDatesForSlot[0]!.date;
-      const lastDate = classDatesForSlot[classDatesForSlot.length - 1]!.date;
-      const { start, end } = getStartEndForSlot(slot);
-
-      const dtStart = formatIcsDateTime(firstDate, start);
-      const dtEnd = formatIcsDateTime(firstDate, end);
-      const untilStr = formatIcsDateTime(lastDate, start);
-      const byDay = BYDAY_ICS[dow];
-      const rrule = `FREQ=WEEKLY;BYDAY=${byDay};UNTIL=${untilStr}`;
-
-      const exdates = holidayItems
-        .filter((item) => (item.date.getDay() as DayOfWeek) === dow)
-        .map((item) => formatIcsDateTime(item.date, start));
-
-      const uid = `course-scheduler-${options.subjectName}-${dow}-${slotIndex}`;
-      const summarySuffix =
-        options.addDeliveryToSummary && slot.deliveryType
-          ? `（${deliveryTypeSummarySuffix(slot.deliveryType as DeliveryMode)}）`
-          : "";
-      const summary = `${options.subjectName}${summarySuffix}`;
-
-      lines.push("BEGIN:VEVENT");
-      lines.push(`UID:${uid}`);
-      lines.push(`DTSTART:${dtStart}`);
-      lines.push(`DTEND:${dtEnd}`);
-      lines.push(`RRULE:${rrule}`);
-      for (const ex of exdates) {
-        lines.push(`EXDATE:${ex}`);
-      }
-      lines.push(`SUMMARY:${escapeIcsValue(summary)}`);
-      // 複数スロットを "（月1）A, （木2）B" と結合しているため、LOCATION 内のカンマは RFC 5545 に従い \ でエスケープする（しないと一部アプリが「月1」のみ表示する）
-      lines.push(
-        `LOCATION:${escapeIcsValue(locationLine).replace(/,/g, "\\,")}`,
-      );
-      const descFolded = formatDescriptionFolded(descriptionBody);
-      lines.push(...descFolded.split("\r\n"));
-
-      for (const min of reminders) {
-        lines.push("BEGIN:VALARM");
-        lines.push("ACTION:DISPLAY");
-        lines.push(`TRIGGER:${alarmTrigger(min)}`);
-        lines.push("END:VALARM");
-      }
-
-      lines.push("END:VEVENT");
+    lines.push("SUMMARY:" + escapeIcsValue(options.subjectName + suffix),
+      "LOCATION:" + escapeIcsValue(location), "DESCRIPTION:" + escapeIcsValue(description));
+    if (options.reminder1Minutes != null) {
+      lines.push("BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:授業",
+        "TRIGGER:" + alarmTrigger(options.reminder1Minutes), "END:VALARM");
     }
+    lines.push("END:VEVENT");
   }
+}
 
+export function combinedCalendar(courses: CourseCalendar[]) {
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Course Scheduler//JA", "CALSCALE:GREGORIAN"];
+  for (const course of courses) appendCourse(lines, course);
+  if (!lines.includes("BEGIN:VEVENT")) throw new Error("追加できる授業がありません。配信日の設定を確認してください。");
   lines.push("END:VCALENDAR");
+  return new Blob([lines.map(foldLine).join("\r\n") + "\r\n"], { type: "text/calendar;charset=utf-8" });
+}
 
-  const raw = lines.join("\r\n");
-  const folded = raw
-    .split("\r\n")
-    .map((line) => foldLine(line))
-    .join("\r\n");
-
-  return new Blob(["\uFEFF" + folded], {
-    type: "text/calendar;charset=utf-8",
-  });
+export function buildScheduleIcsBlob(
+  schedule: ScheduleItem[], options: IcsExportOptions, semester: SemesterOption,
+  classSlots?: ClassSlot[], year?: number, subject = options.subjectName,
+): Blob {
+  const slots = options.slots.map((slot, i) => ({
+    ...slot, dateStr: slot.dateStr ? legacyDate(slot.dateStr) : undefined, deliveryType: slot.deliveryType ?? classSlots?.[i]?.deliveryType,
+  }));
+  return combinedCalendar([{ schedule, options: { ...options, slots }, semester, subject,
+    year: year ?? schedule[0]?.date.getFullYear() ?? 0 }]);
 }
 
 export function exportToICS(
@@ -468,15 +373,15 @@ export function buildCalendarIcsBlob(
 
   const customMemo = options.customMemo?.trim();
   const descriptionFolded = customMemo
-    ? formatDescriptionFolded(customMemo)
+    ? "DESCRIPTION:" + escapeIcsValue(customMemo)
     : null;
 
-  let uidIndex = 0;
+  if (!filtered.length) throw new Error('対象の学年暦イベントがありません。');
   for (const ev of filtered) {
     if (ev.start != null && ev.end != null) {
       const dtStart = toYmd(ev.start);
       const dtEnd = nextDayYmd(ev.end);
-      const uid = `course-scheduler-calendar-${year}-${uidIndex++}`;
+      const uid = eventId(["calendar", year, ev.type ?? "", ev.name, dtStart]);
       lines.push("BEGIN:VEVENT");
       lines.push(`UID:${uid}`);
       lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
@@ -487,7 +392,7 @@ export function buildCalendarIcsBlob(
       }
       if (options.reminderMinutes != null && options.reminderMinutes > 0) {
         lines.push("BEGIN:VALARM");
-        lines.push("ACTION:DISPLAY");
+        lines.push("ACTION:DISPLAY", "DESCRIPTION:学年暦");
         lines.push(`TRIGGER:${alarmTrigger(options.reminderMinutes)}`);
         lines.push("END:VALARM");
       }
@@ -496,7 +401,7 @@ export function buildCalendarIcsBlob(
       for (const dateStr of ev.dates) {
         const dtStart = toYmd(dateStr);
         const dtEnd = nextDayYmd(dateStr);
-        const uid = `course-scheduler-calendar-${year}-${uidIndex++}`;
+        const uid = eventId(["calendar", year, ev.type ?? "", ev.name, dtStart]);
         lines.push("BEGIN:VEVENT");
         lines.push(`UID:${uid}`);
         lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
@@ -507,7 +412,7 @@ export function buildCalendarIcsBlob(
         }
         if (options.reminderMinutes != null && options.reminderMinutes > 0) {
           lines.push("BEGIN:VALARM");
-          lines.push("ACTION:DISPLAY");
+          lines.push("ACTION:DISPLAY", "DESCRIPTION:学年暦");
           lines.push(`TRIGGER:${alarmTrigger(options.reminderMinutes)}`);
           lines.push("END:VALARM");
         }

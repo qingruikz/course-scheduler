@@ -1,4 +1,6 @@
 export interface YearData {
+  createdAt?: string;
+  updatedAt?: string;
   year: number;
   semesters: {
     [key: string]: [string, string];
@@ -9,8 +11,6 @@ export interface YearData {
 }
 
 export interface CalendarData {
-  createdAt: string;
-  updatedAt?: string;
   years: {
     [year: string]: YearData;
   };
@@ -48,6 +48,8 @@ export interface CalendarEvent {
 }
 
 export interface ScheduleItem {
+  dateKey: string;
+  slotIndex?: number;
   date: Date;
   dateStr: string;
   dayOfWeek: string;
@@ -55,7 +57,7 @@ export interface ScheduleItem {
   isHoliday: boolean;
   holidayReason?: string;
   deliveryMode?: DeliveryMode;
-  /** 集中授業で追加した RT 授業の時限（1～7）。通常生成のスケジュールでは未使用 */
+  /** リアルタイム授業の時限 */
   period?: 1 | 2 | 3 | 4 | 5 | 6 | 7;
 }
 
@@ -84,6 +86,7 @@ export interface ClassSlot {
 
 /** ICS 出力用: 1つの曜日スロット（時限 or カスタム時間 + 教室） */
 export interface IcsSlot {
+  sourceKey?: string;
   dayOfWeek: DayOfWeek;
   /** 1～7 の時限。null の場合は customStart/customEnd を使用（RT のカスタム or OD の配信時間カスタム） */
   period: 1 | 2 | 3 | 4 | 5 | 6 | 7 | null;

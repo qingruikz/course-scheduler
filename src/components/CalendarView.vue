@@ -35,13 +35,7 @@
                 day.dayDisplayInfo
                   ? day.dayDisplayInfo.isHoliday
                     ? `（休講）${day.dayDisplayInfo.reason ?? ''}`
-                    : `第${day.dayDisplayInfo.classNumberDisplay}回 ${
-                        day.dayDisplayInfo.deliveryMode === 'online'
-                          ? 'オンライン（同時双方向型）'
-                          : day.dayDisplayInfo.deliveryMode === 'on-demand'
-                            ? 'オンライン（オンデマンド）'
-                            : '対面'
-                      }`
+                    : day.dayDisplayInfo.delivery
                   : ''
               "
               @click="
@@ -61,7 +55,7 @@
                   </div>
                   <div v-else class="day-class-info">
                     <DeliveryIcon
-                      :mode="day.dayDisplayInfo.deliveryMode ?? 'face-to-face'"
+                      v-for="mode in day.dayDisplayInfo.modes" :key="mode" :mode="mode"
                       :size="10"
                       class="day-delivery-icon"
                     />
@@ -84,16 +78,7 @@
                     （休講）{{ day.dayDisplayInfo.reason ?? "" }}
                   </div>
                   <div v-else class="popover-class">
-                    <div>第{{ day.dayDisplayInfo.classNumberDisplay }}回</div>
-                    <div class="popover-delivery">
-                      {{
-                        day.dayDisplayInfo.deliveryMode === "online"
-                          ? "オンライン（同時双方向型）"
-                          : day.dayDisplayInfo.deliveryMode === "on-demand"
-                            ? "オンライン（オンデマンド）"
-                            : "対面"
-                      }}
-                    </div>
+                    <div class="popover-delivery">{{ day.dayDisplayInfo.delivery }}</div>
                   </div>
                 </div>
               </div>
@@ -109,7 +94,7 @@
 import { computed } from "vue";
 import type { ScheduleItem } from "../types";
 import DeliveryIcon from "./DeliveryIcon.vue";
-import { formatClassNumbersDisplay } from "../utils/scheduleDisplay";
+import { getDayDisplayInfo, calendarIndex, monthRange, orderMonths } from "../utils/scheduleDisplay";
 import { formatDateShort } from "../utils/scheduleGenerator";
 
 const props = withDefaults(
@@ -150,128 +135,11 @@ function dayClickDate(
   return new Date(month.year, month.month - 1, day.day);
 }
 
-function getDayDisplayInfo(items: ScheduleItem[] | undefined) {
-  if (!items?.length) return null;
-  const classes = items.filter((i) => !i.isHoliday && i.classNumber != null);
-  const holidayItem = items.find((i) => i.isHoliday);
-  if (holidayItem) {
-    return { isHoliday: true as const, reason: holidayItem.holidayReason };
-  }
-  if (classes.length === 0) return null;
-  const classNumbers = classes.map((i) => i.classNumber!);
-  return {
-    isHoliday: false as const,
-    classNumberDisplay: formatClassNumbersDisplay(classNumbers),
-    deliveryMode: classes[0]!.deliveryMode,
-    dateStr: classes[0]!.dateStr,
-  };
-}
-
-/**
- * スケジュールに含まれるすべての日付をSet形式で取得
- * カレンダー上でハイライト表示する日付を判定するために使用
- */
-const highlightedDates = computed(() => {
-  return new Set(props.schedule.map((item) => formatDateShort(item.date)));
-});
-
-/**
- * 休日（休講日）の日付をSet形式で取得
- * カレンダー上で休日として表示する日付を判定するために使用
- */
-const holidayDates = computed(() => {
-  return new Set(
-    props.schedule
-      .filter((item) => item.isHoliday)
-      .map((item) => formatDateShort(item.date)),
-  );
-});
-
-/**
- * 休日の理由を日付をキーとしてMap形式で取得
- * カレンダー上で休日の理由を表示するために使用
- */
-const holidayReasons = computed(() => {
-  const map = new Map<string, string>();
-  props.schedule
-    .filter((item) => item.isHoliday && item.holidayReason)
-    .forEach((item) => {
-      const dateStr = formatDateShort(item.date);
-      map.set(dateStr, item.holidayReason!);
-    });
-  return map;
-});
-
-/**
- * スケジュール情報を日付をキーとしてMap形式で取得（同日複数授業対応）
- */
-const scheduleInfo = computed(() => {
-  const map = new Map<string, ScheduleItem[]>();
-  props.schedule.forEach((item) => {
-    const dateStr = formatDateShort(item.date);
-    const existing = map.get(dateStr) ?? [];
-    existing.push(item);
-    map.set(dateStr, existing);
-  });
-  return map;
-});
-
-/**
- * displayedMonths: カレンダー表示用の月データを生成
- *
- * この関数は、スケジュールに含まれる日付の範囲を分析し、
- * その範囲内のすべての月についてカレンダーグリッドを生成します。
- *
- * 主な処理内容:
- * 1. スケジュールから最小日付と最大日付を取得
- * 2. 最小日付から最大日付までのすべての月をループ処理
- * 3. 各月について:
- *    - 月の最初の日の曜日を計算（カレンダーグリッドの開始位置を決定）
- *    - 月のすべての日付を生成し、各日付に以下の情報を付与:
- *      * 日付番号（1-31）
- *      * スケジュールに含まれるかどうか（ハイライト表示用）
- *      * 休日かどうか（休講日表示用）
- *      * 休日の理由（あれば）
- *      * 授業情報（回数、実施方法など）
- * 4. 各月のデータを配列に追加して返却
- *
- * 返却値:
- * - 各月のデータを含む配列
- * - 各月データには、年、月、日付配列が含まれる
- * - 日付配列の各要素には、表示用の情報（日付番号、ハイライト状態、休日情報など）が含まれる
- *
- * 例: スケジュールが4月16日から6月10日までの場合
- *   → 4月、5月、6月の3つのカレンダーを生成
- */
 const displayedMonths = computed(() => {
-  let minDate: Date;
-  let maxDate: Date;
-
-  if (!props.limitToSemester && props.year > 0) {
-    minDate = new Date(props.year, 3, 1);
-    maxDate = new Date(props.year + 1, 2, 31);
-  } else if (props.emptyDisplayRange?.start && props.emptyDisplayRange?.end) {
-    minDate = new Date(props.emptyDisplayRange.start);
-    maxDate = new Date(props.emptyDisplayRange.end);
-  } else if (props.schedule.length > 0) {
-    const dates = props.schedule.map((item) => item.date);
-    minDate = new Date(Math.min(...dates.map((d) => d.getTime())));
-    maxDate = new Date(Math.max(...dates.map((d) => d.getTime())));
-  } else {
-    return [];
-  }
-
-  let endYear = maxDate.getFullYear();
-  let endMonth = maxDate.getMonth();
-  if (props.limitToSemester) {
-    if (endMonth < 11) {
-      endMonth += 1;
-    } else {
-      endMonth = 0;
-      endYear += 1;
-    }
-  }
-
+  const range = monthRange(props.year, props.limitToSemester, props.schedule, props.emptyDisplayRange);
+  if (!range) return [];
+  const { minDate, endYear, endMonth } = range;
+  const cell = calendarIndex(props.schedule);
   // 生成する月データを格納する配列
   const months: Array<{
     key: string;
@@ -329,24 +197,7 @@ const displayedMonths = computed(() => {
     for (let day = 1; day <= lastDay.getDate(); day++) {
       const date = new Date(year, month, day);
       const dateStr = formatDateShort(date);
-      // この日付が休日かどうかを判定
-      const isHoliday = holidayDates.value.has(dateStr);
-      // この日付に対応するスケジュール情報を取得（同日複数授業対応）
-      const items = scheduleInfo.value.get(dateStr);
-      days.push({
-        day, // 日付番号（1-31）
-        // この日付がスケジュールに含まれるかどうか（ハイライト表示用）
-        isHighlighted: highlightedDates.value.has(dateStr),
-        // この日付が休日かどうか
-        isHoliday,
-        // 休日の理由（休日の場合のみ）
-        holidayReason: isHoliday
-          ? holidayReasons.value.get(dateStr)
-          : undefined,
-        // この日付の授業情報（同日複数可）
-        scheduleInfo: items,
-        dayDisplayInfo: getDayDisplayInfo(items),
-      });
+      days.push(cell(day, dateStr));
     }
 
     // 生成した月データを配列に追加
@@ -372,16 +223,7 @@ const displayedMonths = computed(() => {
 });
 
 /** グリッド表示用：上→下、左→右の順（列優先）に並べ替え */
-const reorderedMonths = computed(() => {
-  const m = displayedMonths.value;
-  const cols = props.twoColumns ? 2 : 1;
-  if (m.length === 0) return m;
-  const numRows = Math.ceil(m.length / cols);
-  return Array.from(
-    { length: m.length },
-    (_, i) => m[Math.floor(i / cols) + (i % cols) * numRows]!,
-  );
-});
+const reorderedMonths = computed(() => orderMonths(displayedMonths.value, props.twoColumns));
 </script>
 
 <style scoped>

@@ -87,6 +87,8 @@
         />
       </div>
       <div class="toolbar-group">
+        <p role="alert" v-if="review.length">年度変更後の先頭日・空白を確認してください（{{ review.join("、") }}月）。</p>
+        <p role="alert" v-if="uploaded && uploaded !== imageIdToPath[currentImageId]">読込画像 {{ uploaded }} と出力パスが異なります。</p>
         <button type="button" class="btn btn-primary" @click="exportJson">
           JSON をエクスポート
         </button>
@@ -350,6 +352,7 @@
 </template>
 
 <script setup lang="ts">
+import { changeYear, inspectLayout, yearValid } from "../utils/mapperLayout";
 import { ref, computed, watch, nextTick } from "vue";
 import type {
   CalendarLayout,
@@ -367,6 +370,9 @@ const currentImageUrl = ref<string | null>(null);
 const currentImageId = ref<string>("page1");
 const imageIdToPath = ref<Record<string, string>>({ page1: "" });
 const imageNaturalSize = ref({ w: 1, h: 1 });
+const uploaded = ref("");
+const review = ref<string[]>([]);
+let aspect: number | undefined;
 const layoutMonths = ref<Record<string, MonthLayout>>({});
 
 const selectedMonthKey = ref<string | null>(null);
@@ -482,19 +488,35 @@ function redraw() {
   }
 }
 
+let imageRequest = 0;
 function onPngSelect(e: Event) {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
   const url = URL.createObjectURL(file);
-  setImageFromUrl(url);
+  const request = ++imageRequest;
+  const id = currentImageId.value;
+  setImageFromUrl(url, request).then(() => {
+    if (request !== imageRequest || id !== currentImageId.value) return;
+    const path = imageIdToPath.value[id];
+    if (!path || path === uploaded.value) imageIdToPath.value[id] = file.name;
+    uploaded.value = file.name;
+  }).catch(() => {
+    URL.revokeObjectURL(url);
+    if (request === imageRequest) alert("画像が読み込めません。");
+  });
   input.value = "";
 }
 
-async function setImageFromUrl(url: string) {
+async function setImageFromUrl(url: string, request: number) {
+  const image = await loadImageFromUrl(url);
+  if (request !== imageRequest) {
+    URL.revokeObjectURL(url);
+    return;
+  }
   if (currentImageUrl.value) URL.revokeObjectURL(currentImageUrl.value);
   currentImageUrl.value = url;
-  const img = await loadImageFromUrl(url);
+  const img = image;
   currentImageElement = img;
   imageNaturalSize.value = { w: img.naturalWidth, h: img.naturalHeight };
   await nextTick();
@@ -640,23 +662,37 @@ const gridPreviewStyle = computed(() => {
   };
 });
 
-watch(selectedMonthLayout, () => {}, { flush: "post" });
+let previousYear = layoutYear.value;
+watch(layoutYear, year => {
+  if (!yearValid(year) || year === previousYear) return;
+  review.value = changeYear(layoutMonths.value, previousYear, year);
+  previousYear = year;
+}, { flush: "sync" });
 
 function exportJson() {
-  const path = imageIdToPath.value[currentImageId.value] || "calendar_2026.png";
   const images: Record<string, string> = {};
   for (const id of Object.keys(imageIdToPath.value)) {
     if (imageIdToPath.value[id]) images[id] = imageIdToPath.value[id];
   }
-  if (Object.keys(images).length === 0) images[currentImageId.value] = path;
   const y = layoutYear.value;
   const layout: CalendarLayout = {
     year: y,
     academicYear: true,
     _note: `年度 ${y}（${y}年4月–${y + 1}年3月）。月キー 4–12 は ${y}年、1–3 は ${y + 1}年。`,
     images,
+    imageAspectRatio: aspect,
     months: { ...layoutMonths.value },
   };
+  try {
+    const warnings = inspectLayout(layout);
+    if (!images[currentImageId.value]?.trim()) throw new Error("画像パスを指定してください。");
+    if (uploaded.value && uploaded.value !== images[currentImageId.value]) warnings.push(uploaded.value + " → " + images[currentImageId.value]);
+    if (review.value.length) warnings.push("先頭日・空白：" + review.value.join("、") + "月");
+    if (warnings.length && !confirm(warnings.join("\n") + "\n内容を確認して出力しますか？")) return;
+  } catch (error) {
+    alert((error as Error).message);
+    return;
+  }
   const blob = new Blob([JSON.stringify(layout, null, 2)], {
     type: "application/json",
   });
@@ -719,12 +755,7 @@ function normalizeMonthLayout(
         ? n
         : firstDay.getDay();
     })(),
-    firstCellDate:
-      raw.firstCellDate &&
-      typeof raw.firstCellDate === "string" &&
-      !Number.isNaN(new Date(raw.firstCellDate).getTime())
-        ? raw.firstCellDate
-        : defaultFirstCellDate,
+    firstCellDate: (raw.firstCellDate as string | undefined) ?? defaultFirstCellDate,
     trailingBlanks: (() => {
       const n = Number(raw.trailingBlanks);
       return raw.trailingBlanks != null &&
@@ -738,15 +769,18 @@ function normalizeMonthLayout(
   return ml;
 }
 
+let importRequest = 0;
 function onImportJson(e: Event) {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+  const seq = ++importRequest;
   const reader = new FileReader();
   reader.onload = () => {
+    if (seq !== importRequest) return;
     try {
       const layout = JSON.parse(reader.result as string) as CalendarLayout;
-      layoutYear.value = layout.year;
+      inspectLayout(layout, false);
       const defaultImageId = Object.keys(layout.images)[0] ?? "page1";
       const normalized: Record<string, MonthLayout> = {};
       for (const key of Object.keys(layout.months || {})) {
@@ -760,15 +794,19 @@ function onImportJson(e: Event) {
           );
         }
       }
+      previousYear = layout.year;
+      layoutYear.value = layout.year;
+      review.value = [];
+      aspect = layout.imageAspectRatio;
       layoutMonths.value = normalized;
+      nextTick(redraw);
       imageIdToPath.value = { ...layout.images };
       const firstId = Object.keys(layout.images)[0];
       if (firstId) currentImageId.value = firstId;
       selectedMonthKey.value = Object.keys(layoutMonths.value)[0] ?? null;
       // 画像は読み込まない。配置のみ復元。画像は別途 PNG でアップロードする。
     } catch (err) {
-      console.error(err);
-      alert("JSON の解析に失敗しました");
+      alert("JSON の解析に失敗しました。 " + (err as Error).message);
     }
     input.value = "";
   };

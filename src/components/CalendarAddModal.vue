@@ -819,7 +819,7 @@
             :disabled="!canProceedFromStep0"
             @click="goToStep1"
           >
-            次へ
+            {{ excludedOnly ? "配信を除外して保存" : "次へ" }}
           </button>
         </template>
         <template v-else-if="step === 1">
@@ -854,6 +854,7 @@ import type {
 } from "../utils/icsPayload";
 import { PERIOD_TIMES } from "../utils/periodTimes";
 import { PERIOD_TIMES_MAP } from "../utils/periodTimes";
+import { courseOptions, validTimes } from "../utils/icsOptions";
 import { encodePayload } from "../utils/icsPayload";
 import { getUA } from "../utils/uaDetection";
 import QRCode from "qrcode";
@@ -942,6 +943,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: [];
+  "save-exclusions": [options: IcsExportOptions];
   "download-ics": [payload: IcsPayload];
 }>();
 
@@ -988,12 +990,15 @@ const currentPayload = computed(() => {
   return props.initialPayload;
 });
 
+const excludedOnly = computed(() => props.source === "schedule" && slots.value.length > 0 &&
+  slots.value.every(s => s.deliveryType === "on-demand" && s.addToCalendar === false));
+
 const canProceedFromStep0 = computed(() => {
   if (props.source === "schedule") {
     if (!hasClassDays.value) return false;
     for (const slot of slots.value) {
       if (slot.period === null) {
-        if (!slot.customStart || !slot.customEnd) return false;
+        if (!validTimes(slot.customStart, slot.customEnd)) return false;
       }
     }
     return true;
@@ -1010,6 +1015,7 @@ const headerTitle = computed(() => {
 
 const ua = computed(() => getUA());
 const envDisplayLabel = computed(() => {
+  if (location.protocol === "file:") return "オフライン";
   const e = ua.value;
   const labels: Record<string, string> = {
     mac: "Mac",
@@ -1024,6 +1030,7 @@ const envDisplayLabel = computed(() => {
 });
 
 const effectiveEnv = computed(() => {
+  if (location.protocol === "file:") return "other";
   const e = ua.value;
   if (e.os === "mac") return e.browser === "safari" ? "mac_safari" : "mac";
   if (e.os === "windows") return "windows";
@@ -1036,7 +1043,7 @@ const effectiveEnv = computed(() => {
 
 const qrUrl = computed(() => {
   const p = currentPayload.value;
-  if (!p) return "";
+  if (!p || location.protocol === "file:") return "";
   const base = (import.meta.env.BASE_URL ?? "/").replace(/\/$/, "");
   const encoded = encodePayload(p);
   return (
@@ -1073,12 +1080,6 @@ function slotLocationDisplay(slot: IcsSlot): string {
   return room || "";
 }
 
-/** 全スロットの実施形態が同一なら true（0 or 1 件も true）。addDeliveryToSummary のデフォルト算出用 */
-function allSameDeliveryType(slots: IcsSlot[]): boolean {
-  if (slots.length <= 1) return true;
-  const first = slots[0]?.deliveryType;
-  return slots.every((s) => s.deliveryType === first);
-}
 
 function reminderMinutesToLabel(minutes: number | null | undefined): string {
   if (minutes == null || minutes <= 0) return "なし";
@@ -1102,7 +1103,7 @@ function includeTypesLabel(types: string[]): string {
 function isSlotOd(slotIndex: number): boolean {
   if (props.isIntensiveSchedule) {
     const slot = slots.value[slotIndex];
-    return slot != null && slot.addToCalendar !== undefined;
+    return slot?.deliveryType === "on-demand";
   }
   const cs = props.classSlots ?? [];
   const s = cs[slotIndex];
@@ -1111,30 +1112,11 @@ function isSlotOd(slotIndex: number): boolean {
 
 /** 集中授業: 日付ラベル（例: 2026/8/5）。YYYY-MM-DD または「2026年08月18日（火）」形式を短い y/m/d に */
 function formatDateLabel(dateStr: string): string {
-  if (!dateStr || typeof dateStr !== "string") return "—";
-  const trimmed = dateStr.trim();
-  const isoParts = trimmed.split("-");
-  if (isoParts.length === 3) {
-    const y = Number(isoParts[0]);
-    const m = Number(isoParts[1]);
-    const d = Number(isoParts[2]);
-    if (!Number.isNaN(y) && !Number.isNaN(m) && !Number.isNaN(d))
-      return `${y}/${m}/${d}`;
-  }
-  const jpMatch = /^(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(trimmed);
-  if (jpMatch) {
-    const y = Number(jpMatch[1]);
-    const m = Number(jpMatch[2]);
-    const d = Number(jpMatch[3]);
-    if (!Number.isNaN(y) && !Number.isNaN(m) && !Number.isNaN(d))
-      return `${y}/${m}/${d}`;
-  }
-  return trimmed;
+  return dateStr.split("-").map(Number).join("/");
 }
 
 /** 集中授業: スロットを日付ごとにグループ化 */
 const intensiveSlotGroups = computed(() => {
-  const list: { dateStr: string; indices: number[] }[] = [];
   const byDate = new Map<string, number[]>();
   slots.value.forEach((slot, idx) => {
     const d = slot.dateStr ?? "";
@@ -1146,29 +1128,6 @@ const intensiveSlotGroups = computed(() => {
   const sorted = [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   return sorted.map(([dateStr, indices]) => ({ dateStr, indices }));
 });
-
-function initSlots() {
-  if (props.isIntensiveSchedule && props.schedule?.length) {
-    const items = props.schedule.filter((item) => !item.isHoliday);
-    slots.value = items.map((item) => ({
-      dayOfWeek: 0 as import("../types").DayOfWeek,
-      dateStr: item.dateStr,
-      period: (item.period ?? 1) as IcsSlot["period"],
-      room: item.deliveryMode === "online" ? "オンライン" : "",
-      deliveryType: item.deliveryMode,
-      addToCalendar: item.deliveryMode === "on-demand" ? true : undefined,
-    }));
-    return;
-  }
-  const cs = props.classSlots ?? [];
-  slots.value = cs.map((slot) => ({
-    dayOfWeek: slot.dayOfWeek,
-    period: (slot.period ?? 1) as IcsSlot["period"],
-    room: slot.deliveryType === "online" ? "オンライン" : "",
-    deliveryType: slot.deliveryType,
-    addToCalendar: slot.deliveryType === "on-demand" ? true : undefined,
-  }));
-}
 
 function onPeriodChange(slot: IcsSlot) {
   if (slot.period !== null) {
@@ -1195,9 +1154,9 @@ function validate(): boolean {
   }
   for (const slot of slots.value) {
     if (slot.period === null) {
-      if (!slot.customStart || !slot.customEnd) {
+      if (!validTimes(slot.customStart, slot.customEnd)) {
         validationError.value =
-          "カスタム時間の場合は開始・終了を入力してください。";
+          "開始と終了を入力し、終了を開始より後に設定してください。";
         return false;
       }
     }
@@ -1223,6 +1182,7 @@ function buildPayload(): IcsPayload | null {
         deliveryType: s.deliveryType,
         addToCalendar: s.addToCalendar,
         dateStr: s.dateStr,
+        sourceKey: s.sourceKey,
       })),
       reminder1Minutes: reminder1Minutes.value,
       addDeliveryToSummary: addDeliveryToSummary.value,
@@ -1230,6 +1190,9 @@ function buildPayload(): IcsPayload | null {
     };
     const base: ScheduleIcsPayload = {
       type: "schedule",
+      subject: props.initialSubjectName || subjectName.value,
+      localSchedule: props.schedule,
+      snapshot: props.isIntensiveSchedule ? undefined : props.schedule.map(i => i.dateKey + "/" + (i.slotIndex ?? "-")),
       year: y,
       semester: props.semester ?? "前期",
       courseDays,
@@ -1281,6 +1244,11 @@ function goToStep1() {
   if (props.source === "schedule" && !validate()) return;
   const p = buildPayload();
   if (!p) return;
+  if (excludedOnly.value && p.type === "schedule") {
+    emit("save-exclusions",p.icsExportOptions);
+    closeModal();
+    return;
+  }
   savedPayload.value = p;
   step.value = 1;
 }
@@ -1371,86 +1339,13 @@ watch(
   ([visible, src, classSlots, isIntensive, schedule]) => {
     if (visible) {
       if (src === "schedule") {
-        const opts = props.initialIcsOptions;
-        const hasIntensiveOpts =
-          opts?.slots?.length && opts.slots.some((s) => s.dateStr != null);
-        if (
-          opts &&
-          (isIntensive ? hasIntensiveOpts : Array.isArray(classSlots))
-        ) {
-          subjectName.value = opts.subjectName ?? "";
-          if (isIntensive && hasIntensiveOpts) {
-            slots.value = opts.slots.map((s) => ({
-              ...s,
-              dayOfWeek: (s.dayOfWeek ?? 0) as import("../types").DayOfWeek,
-              room: s.room ?? "",
-              period: s.period ?? (1 as IcsSlot["period"]),
-              addToCalendar: s.addToCalendar !== false,
-            }));
-          } else if (!isIntensive && Array.isArray(classSlots)) {
-            const cs = props.classSlots ?? [];
-            slots.value = opts.slots.map((s, i) => {
-              const od = cs[i]?.deliveryType === "on-demand";
-              const period =
-                s.period != null
-                  ? s.period
-                  : od && (s as { odAllDay?: boolean }).odAllDay === false
-                    ? null
-                    : (1 as IcsSlot["period"]);
-              return {
-                ...s,
-                room: s.room ?? "",
-                period,
-                addToCalendar: od ? s.addToCalendar !== false : s.addToCalendar,
-              };
-            });
-          }
-          reminder1Minutes.value = opts.reminder1Minutes ?? 1440;
-          addDeliveryToSummary.value =
-            opts.addDeliveryToSummary ?? !allSameDeliveryType(slots.value);
-          customMemo.value = opts.customMemo ?? "";
-        } else {
-          initSlots();
-          subjectName.value = props.initialSubjectName?.trim() ?? "";
-          reminder1Minutes.value = 1440;
-          addDeliveryToSummary.value = !allSameDeliveryType(slots.value);
-          customMemo.value = "";
-          if (isIntensive && opts?.slots?.length && slots.value.length) {
-            const optsSlots = opts.slots.filter((s) => s.dateStr != null);
-            const byDate = new Map<string, number[]>();
-            slots.value.forEach((s, i) => {
-              if (s.dateStr) {
-                const arr = byDate.get(s.dateStr) ?? [];
-                arr.push(i);
-                byDate.set(s.dateStr, arr);
-              }
-            });
-            byDate.forEach((indices, dateStr) => {
-              const optsForDate = optsSlots.filter(
-                (s) => s.dateStr === dateStr,
-              );
-              indices.forEach((idx, p) => {
-                const from = optsForDate[p];
-                if (from && slots.value[idx]) {
-                  slots.value[idx]!.room = from.room ?? slots.value[idx]!.room;
-                  slots.value[idx]!.period =
-                    from.period ?? slots.value[idx]!.period;
-                  slots.value[idx]!.addToCalendar =
-                    from.addToCalendar !== false;
-                  if (from.customStart != null)
-                    slots.value[idx]!.customStart = from.customStart;
-                  if (from.customEnd != null)
-                    slots.value[idx]!.customEnd = from.customEnd;
-                }
-              });
-            });
-            subjectName.value = opts.subjectName ?? subjectName.value;
-            reminder1Minutes.value = opts.reminder1Minutes ?? 1440;
-            addDeliveryToSummary.value =
-              opts.addDeliveryToSummary ?? !allSameDeliveryType(slots.value);
-            customMemo.value = opts.customMemo ?? "";
-          }
-        }
+        const opts = courseOptions(props.initialSubjectName || "", classSlots ?? [],
+          isIntensive ? schedule : undefined, props.initialIcsOptions);
+        slots.value = opts.slots;
+        subjectName.value = opts.subjectName;
+        reminder1Minutes.value = opts.reminder1Minutes;
+        customMemo.value = opts.customMemo ?? "";
+        addDeliveryToSummary.value = opts.addDeliveryToSummary ?? false;
         validationError.value = "";
       } else if (src === "calendar") {
         const opts = props.initialCalendarIcsOptions;

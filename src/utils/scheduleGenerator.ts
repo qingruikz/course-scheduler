@@ -42,51 +42,8 @@ export function formatDate(date: Date): string {
   return `${year}年${month}月${day}日（${dayOfWeek}）`;
 }
 
-/**
- * 日付を短縮形式（YYYY-MM-DD）の文字列にフォーマット
- * 例: "2025-04-16"
- *
- * @param date - フォーマットする日付オブジェクト
- * @returns YYYY-MM-DD形式の日付文字列
- */
-export function formatDateShort(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-/**
- * 日付文字列（YYYY-MM-DD形式）をDateオブジェクトに変換
- *
- * @param dateStr - YYYY-MM-DD形式の日付文字列
- * @returns 変換されたDateオブジェクト
- */
-export function parseDate(dateStr: string): Date {
-  const parts = dateStr.split("-").map(Number);
-
-  // 日付文字列の形式を検証
-  if (parts.length !== 3 || parts.some(isNaN)) {
-    console.warn(
-      `日付文字列の解析に失敗しました: "${dateStr}"。形式は YYYY-MM-DD である必要があります。`,
-    );
-    // 解析失敗時は現在の日付を返す（エラーを避けるため）
-    return new Date();
-  }
-
-  const year = parts[0]!; // 既に長さチェック済みのため、非null保証
-  const month = parts[1]!;
-  const day = parts[2]!;
-
-  // 日付の妥当性を検証
-  if (month < 1 || month > 12 || day < 1 || day > 31) {
-    console.warn(
-      `日付の値が無効です: "${dateStr}" (年: ${year}, 月: ${month}, 日: ${day})`,
-    );
-  }
-
-  return new Date(year, month - 1, day);
-}
+import { parseDate, dateKey as formatDateShort } from "./academicDate";
+export { parseDate, formatDateShort };
 
 /**
  * 日付から曜日を取得（0=日曜日、1=月曜日、...、6=土曜日）
@@ -143,8 +100,7 @@ export function generateSchedule(
   const semesterPeriod = yearData.semesters[semesterKey];
 
   if (!semesterPeriod) {
-    console.warn(`学期期間が見つかりません: ${semester}`);
-    return [];
+    throw new ScheduleGenerationError(`学期期間が見つかりません: ${semester}`);
   }
 
   const startDate = parseDate(semesterPeriod[0]);
@@ -156,7 +112,10 @@ export function generateSchedule(
   const schedule: ScheduleItem[] = [];
   let classNumber = 0;
 
-  if (classSlots.length === 0) return [];
+  if (!classSlots.length || classSlots.some(slot =>
+    slot.deliveryType !== "on-demand" && (!slot.period || slot.period < 1 || slot.period > 7))) {
+    throw new ScheduleGenerationError("授業枠・時限を確認してください。");
+  }
 
   // 日付順で slot を並べる（全 slot とも学期内の該当曜日初日から、互いに独立）
   const sortBySlotOrder = () =>
@@ -216,6 +175,7 @@ export function generateSchedule(
       schedule.push({
         date: new Date(currentDate),
         dateStr: formatDate(currentDate),
+        dateKey: formatDateShort(currentDate),
         dayOfWeek: dayOfWeekName,
         isHoliday: true,
         holidayReason: holidayInfo.reason,
@@ -250,8 +210,11 @@ export function generateSchedule(
     schedule.push({
       date: new Date(currentDate),
       dateStr: formatDate(currentDate),
+      dateKey: formatDateShort(currentDate),
       dayOfWeek: dayOfWeekName,
       classNumber,
+      slotIndex,
+      period: deliveryMode === "on-demand" ? undefined : classSlots[slotIndex]!.period,
       isHoliday: false,
       deliveryMode,
     });

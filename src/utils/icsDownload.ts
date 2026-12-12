@@ -15,7 +15,7 @@ import {
   sanitizeFilename,
 } from "./export";
 
-function triggerDownload(blob: Blob, filename: string) {
+export function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -36,42 +36,22 @@ export function downloadIcsFromPayload(
 
   if (payload.type === "schedule") {
     const p = payload as ScheduleIcsPayload;
-    let schedule: ScheduleItem[];
-    const isIntensiveBySlots =
-      p.icsExportOptions?.slots?.length &&
-      p.icsExportOptions.slots[0]?.dateStr != null;
-
-    if (p.intensiveSchedule?.length) {
-      schedule = p.intensiveSchedule.map(
-        (item: ScheduleItem & { date?: Date | string }) => ({
-          ...item,
-          date:
-            item.date instanceof Date
-              ? item.date
-              : new Date((item as { dateStr: string }).dateStr),
-        }),
-      ) as ScheduleItem[];
-    } else if (isIntensiveBySlots) {
-      /* URL 短縮で intensiveSchedule を省略した場合。ICS は slots のみで生成 */
-      schedule = [];
-    } else {
-      const yearData = calendarData.years[String(p.year)] as
-        | YearData
-        | undefined;
-      if (!yearData) return false;
-      schedule = generateSchedule(
-        yearData,
-        p.semester,
-        p.courseDays,
-        p.classSlots,
-      );
-    }
-
+    const yearData = calendarData.years[String(p.year)];
+    if (!yearData) return false;
+    const dated = p.icsExportOptions.slots[0]?.dateStr != null;
+    const period = yearData.semesters[p.semester];
+    if (!period || (dated && p.icsExportOptions.slots.some(s => !s.dateStr || s.dateStr < period[0] || s.dateStr > period[1])))
+      throw new Error("対象学期の日付を確認してください。");
+    const schedule = p.localSchedule ?? (dated ? [] :
+      generateSchedule(yearData, p.semester, p.courseDays, p.classSlots));
+    if (!dated && p.snapshot &&
+        JSON.stringify(p.snapshot) !== JSON.stringify(schedule.map(i => i.dateKey + "/" + (i.slotIndex ?? "-"))))
+      throw new Error("学年暦が変更されたため、もう一度日程を生成してください。");
     const blob = buildScheduleIcsBlob(
       schedule,
       p.icsExportOptions,
       p.semester,
-      p.classSlots,
+      p.classSlots, p.year, p.subject,
     );
 
     const name = p.icsExportOptions.subjectName?.trim()
