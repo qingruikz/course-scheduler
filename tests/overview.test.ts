@@ -12,13 +12,14 @@ beforeEach(() => { setActivePinia(createPinia()); });
 function add(name:string, periods: ClassSlot["period"][],semester:SemesterOption="1学期") {
   const s = useSettingsStore();
   s.addSubject(name);
+  s.registerCurrentSubject();
   const classSlots:ClassSlot[] = periods.map(period=>({dayOfWeek:1,period,deliveryType:period?"online":"on-demand"}));
   s.patchCurrentSubjectSettings({semester,classSlots,classesPerWeek:periods.length as 1|2});
   s.saveSchedule(generateSchedule(year,semester,7,classSlots));
 }
 test("whole year, collisions, corrections and final recheck", async () => {
   const s=useSettingsStore();
-  s.selectYear(2026); s.addSubject("未生成"); s.selectYear(2027);
+  s.selectYear(2026); s.addSubject("未生成"); s.registerCurrentSubject(); s.selectYear(2027);
   const download=()=>batchCalendar(2027,s.active);
   expect(download).toThrow();
   add("A",[1,2]); add("B",[2]);
@@ -64,6 +65,7 @@ test("two manual courses collide, move, lose a date and refill",async()=>{
   const dates=["04","05","06","07","08","09","10"].map(x=>"2027-08-"+x);
   function manual(name:string,p:1|2,n=7){
     s.addSubject(name);
+    s.registerCurrentSubject();
     s.patchCurrentSubjectSettings({semester:"夏期集中授業期間"});
     s.saveSchedule(dates.slice(0,n).map((key,i)=>({
       dateKey:key,date:new Date(key+"T00:00:00"),dateStr:key,dayOfWeek:"",period:p,
@@ -80,10 +82,11 @@ test("two manual courses collide, move, lose a date and refill",async()=>{
   expect(file.match(/BEGIN:VEVENT/g)).toHaveLength(14);
   expect(file).not.toContain("RRULE");
   const uids=(text:string)=>text.replace(/\r\n /g,"").match(/^UID:.+/gm)?.sort();
-  s.active.subjectList.reverse();
+  s.active.registeredSubjects.reverse();
   expect(uids(await batchCalendar(2027,s.active).text())).toEqual(uids(file));
   s.selectYear(2026);
   s.addSubject("夏A");
+  s.registerCurrentSubject();
   expect(overview(2026,s.active).issues).toEqual(["夏A 未生成"]);
   s.selectYear(2027);
   expect(overview(2027,s.active).issues).toEqual([]);

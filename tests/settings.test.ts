@@ -43,6 +43,13 @@ test("validate and confirm the entire replacement before writing", () => {
   expect(apply(file)).toBe(true);
   expect(s.selectedYear).toBe(2026);
   expect(s.result).toBeUndefined();
+  expect(s.active.registeredSubjects).toEqual(["B"]);
+  expect(apply({...file,registeredSubjects:["C"]})).toBe(false);
+  expect(apply({...file,registeredSubjects:[]})).toBe(true);
+  expect(s.active.registeredSubjects).toEqual([]);
+  s.registerCurrentSubject();
+  s.registerCurrentSubject();
+  expect(s.active.registeredSubjects).toEqual(["B"]);
   expect(apply({...file,version:1,selectedYear:undefined, subjectSettings:{B:{semester:"春期集中授業期間",selectedDaysOfWeek:[2]}}})).toBe(true);
   expect(s.currentSubjectSettings.semester).toBe("春季集中授業期間");
   s.selectYear(2027);

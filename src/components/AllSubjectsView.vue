@@ -4,7 +4,7 @@
       <h2>{{ store.selectedYear }}年度の時間割</h2>
       <button class="export" :disabled="!!view.issues.length" aria-describedby="issues" @click="download">全科目をダウンロード (.ics)</button>
     </div>
-    <p v-if="view.draft">科目名のない試作は集計・出力の対象外です。<button @click="emit('select','')">科目名を付ける</button></p>
+
     <div class="subjects">
       <button v-for="s in view.subjects" :key="s.name" :style="color(s.name)" @click="emit('select',s.name)">
         <strong>{{ s.name }}</strong> {{ s.actual }}/{{ s.target }}回 {{ s.reason || '設定済み' }}
@@ -21,8 +21,16 @@
       <button :disabled="dates[0]! <= start" @click="go(dates[0]!, -7)">前週</button>
       <strong aria-live="polite">{{ dates[0] }} ～ {{ dates[6] }}</strong>
       <button :disabled="dates[6]! >= end" @click="go(dates[0]!, 7)">翌週</button>
-      <input type="date" aria-label="指定日を含む週" :min="start" :max="end" @change="jump" />
+      <label class="jump-control">
+        <span aria-hidden="true">日付を選択</span>
+        <input type="date" aria-label="指定日を含む週" :min="start" :max="end" @change="jump" />
+      </label>
     </div>
+    <p v-if="view.days.size && !hasLessons(dates)" class="empty-week">
+      この週に授業はありません。
+      <button v-if="previousLesson" @click="go(previousLesson)">前の授業週</button>
+      <button v-if="nextLesson" @click="go(nextLesson)">次の授業週</button>
+    </p>
     <div class="scroll" tabindex="0" aria-label="週ごとの時間割">
       <table>
         <thead><tr><th>時限</th>
@@ -65,8 +73,7 @@ function go(key:string, offset=0) {
   d.setDate(d.getDate() - (d.getDay()+6)%7 + offset);
   week.value = dateKey(d);
 }
-if (!week.value && view.value.days.size) go(view.value.subjects.find(s=>s.name===store.currentSubject)?.first
-  ?? [...view.value.days.keys()].sort()[0] ?? start);
+
 function jump(event:Event) {
   const input = event.target as HTMLInputElement;
   if (input.value && input.validity.valid) go(input.value);
@@ -80,6 +87,17 @@ const dates = computed(()=>{
     return key;
   });
 });
+const lessonDates = computed(() => [...view.value.days.keys()].sort());
+function hasLessons(days: string[]) {
+  return days.some(day => view.value.days.has(day));
+}
+const previousLesson = computed(() => lessonDates.value.filter(day => day < dates.value[0]!).at(-1));
+const nextLesson = computed(() => lessonDates.value.find(day => day > dates.value[6]!));
+
+if (view.value.days.size && (!week.value || !hasLessons(dates.value))) {
+  go(view.value.subjects.find(subject => subject.name === store.currentSubject)?.first ?? lessonDates.value[0]!);
+}
+
 function color(name:string) {
   const hue = Array.from(name).reduce((n,c)=>(n*31+c.codePointAt(0)!)%360,0)*137.508%360;
   return {backgroundColor:"hsl("+hue+" 64% 94%)", borderLeft:"4px solid hsl("+hue+" 54% 40%)"};
@@ -109,6 +127,12 @@ th { background:#edf4fa; }
 thead th { position:sticky; top:0; z-index:2; }
 th:first-child { width:48px; position:sticky; left:0; z-index:1; }
 thead th:first-child { z-index:3; }
+.jump-control { position:relative; display:inline-flex; align-items:center; padding:8px 12px; border:1px solid #bdd0dd; background:#f0f7fc; border-radius:6px; cursor:pointer; }
+.jump-control input { position:absolute; inset:0; width:100%; opacity:0; padding:0; }
+.jump-control input::-webkit-calendar-picker-indicator { position:absolute; inset:0; width:auto; height:auto; padding:0; cursor:pointer; }
+.jump-control:focus-within { outline:2px solid #1463a2; }
+.empty-week { color:#526579; }
+.empty-week button { margin-left:6px; }
 small,.subjects span { display:block; margin-top:4px; font-weight:400; }
 td button { width:100%; margin:2px 0; }
 @media(max-width:1024px) { .overview { flex:1 0 auto; padding:10px; } }

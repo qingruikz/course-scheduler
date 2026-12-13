@@ -147,6 +147,7 @@ export const SETTINGS_EXPORT_VERSION = 2;
 export interface SettingsExport {
   version: number;
   subjectList: string[];
+  registeredSubjects?: string[];
   currentSubject: string;
   subjectSettings: Record<string, SubjectSettings>;
   calendarIcsOptions: CalendarEventsIcsOptions | null;

@@ -12,8 +12,8 @@ export function overview(year: number, entry: YearSettings) {
   const issues: string[] = [];
   const courses: CourseCalendar[] = [];
   let count = 0;
-  if (!entry.subjectList.length) issues.push("この年度に登録された科目がありません。");
-  const subjects = entry.subjectList.map(name => {
+  if (!entry.registeredSubjects.length) issues.push("「スケジュール生成」で科目を時間割に登録してください。");
+  const subjects = entry.registeredSubjects.map(name => {
     const s = entry.subjectSettings[name]!;
     const result = validResult(entry, name);
     const rows = result?.rows ?? [];
@@ -58,7 +58,7 @@ export function overview(year: number, entry: YearSettings) {
   }
   if (conflicts.length) issues.push("時間割の重複 " + conflicts.length + "件を解消してください。");
   if (!count && !issues.length) issues.push("配信日がすべて除外されています。");
-  return { days, subjects, conflicts, issues, courses, draft: !!entry.results[""] };
+  return { days, subjects, conflicts, issues, courses };
 }
 
 export function batchCalendar(year: number, entry: YearSettings) {
