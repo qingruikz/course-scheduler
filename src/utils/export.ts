@@ -229,7 +229,7 @@ export function sanitizeFilename(name: string): string {
   return name.replace(/[/\\:*?"<>|]/g, "").trim() || "schedule";
 }
 
-export interface CourseCalendar {
+interface CourseCalendar {
   schedule: ScheduleItem[];
   options: IcsExportOptions;
   semester: SemesterOption;
@@ -291,9 +291,9 @@ function appendCourse(lines: string[], course: CourseCalendar) {
   }
 }
 
-export function combinedCalendar(courses: CourseCalendar[]) {
+function courseCalendar(course: CourseCalendar) {
   const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Course Scheduler//JA", "CALSCALE:GREGORIAN"];
-  for (const course of courses) appendCourse(lines, course);
+  appendCourse(lines, course);
   if (!lines.includes("BEGIN:VEVENT")) throw new Error("追加できる授業がありません。配信日の設定を確認してください。");
   lines.push("END:VCALENDAR");
   return new Blob([lines.map(foldLine).join("\r\n") + "\r\n"], { type: "text/calendar;charset=utf-8" });
@@ -306,8 +306,8 @@ export function buildScheduleIcsBlob(
   const slots = options.slots.map((slot, i) => ({
     ...slot, dateStr: slot.dateStr ? legacyDate(slot.dateStr) : undefined, deliveryType: slot.deliveryType ?? classSlots?.[i]?.deliveryType,
   }));
-  return combinedCalendar([{ schedule, options: { ...options, slots }, semester, subject,
-    year: year ?? schedule[0]?.date.getFullYear() ?? 0 }]);
+  return courseCalendar({ schedule, options: { ...options, slots }, semester, subject,
+    year: year ?? schedule[0]?.date.getFullYear() ?? 0 });
 }
 
 export function exportToICS(

@@ -387,11 +387,6 @@
       <button class="generate-button" @click="emit('generate')">
         スケジュールを生成
       </button>
-      <button class="register-button" type="button"
-        :disabled="!currentSubject || registered"
-@click="emit('register')">
-        {{ registered ? "時間割に登録済み" : "時間割に登録" }}
-      </button>
     </div>
   </div>
 </template>
@@ -429,7 +424,6 @@ const calendarUpdateDate = computed(
 
 const emit = defineEmits<{
   (e: "generate"): void;
-  (e: "register"): void;
   (e: "export-settings", result: { success: boolean }): void;
   (e: "import-settings", jsonText: string): void;
   (e: "confirm-remove-subject", name: string): void;
@@ -441,8 +435,6 @@ const {
   currentSubject,
   selectedYear: storeSelectedYear,
 } = storeToRefs(settingsStore);
-
-const registered = computed(() => settingsStore.active.registeredSubjects.includes(currentSubject.value));
 
 const selectedSemester = computed(
   () => settingsStore.currentSubjectSettings.semester,
@@ -911,18 +903,6 @@ onUnmounted(() => {
   transition: background 0.2s;
 }
 
-.register-button {
-  width: 100%;
-  margin-top: 8px;
-  padding: 9px 12px;
-  color: #17547f;
-  background: #f0f7fc;
-  border: 1px solid #bdd3e3;
-  border-radius: 6px;
-  font: inherit;
-  cursor: pointer;
-}
-.register-button:disabled { color: #61778a; cursor: default; }
 .generate-button:hover {
   background: #0052a3;
 }

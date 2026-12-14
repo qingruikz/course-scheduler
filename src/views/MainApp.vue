@@ -8,18 +8,7 @@
       @calendar-mapper="onAdminMenuCalendarMapper"
     />
 
-    <div role="tablist" aria-label="表示切替" class="view-switch" @keydown="onTabKey">
-      <button id="schedule-tab" role="tab" aria-controls="schedule-panel" type="button"
-        :aria-selected="!allSubjects" :tabindex="allSubjects ? -1 : 0"
-        @click="allSubjects = false">スケジュール生成</button>
-      <button id="timetable-tab" role="tab" aria-controls="timetable-panel" type="button"
-        :aria-selected="allSubjects" :tabindex="allSubjects ? 0 : -1"
-        @click="allSubjects = true">時間割</button>
-    </div>
-    <AllSubjectsView v-if="allSubjects" id="timetable-panel" role="tabpanel" aria-labelledby="timetable-tab"
-      :key="storeSelectedYear" v-model:week="week"
-      @select="settingsStore.setCurrentSubject($event); allSubjects = false" />
-    <div v-show="!allSubjects" id="schedule-panel" role="tabpanel" aria-labelledby="schedule-tab" class="main-container">
+    <div class="main-container">
       <ConditionsPanel
         :available-years="availableYears"
         :preview-years="previewCalendarYears"
@@ -27,7 +16,6 @@
         :created-at="createdAt"
         :updated-at="updatedAt"
         @generate="generateSchedule()"
-        @register="registerSubject"
         @export-settings="onConditionsExportSettings"
         @import-settings="onConditionsImportSettings"
         @confirm-remove-subject="confirmRemoveSubject"
@@ -288,19 +276,6 @@ import {
 } from "../utils/calendarLayoutLoader";
 import type { CalendarLayout } from "../types";
 
-import AllSubjectsView from "../components/AllSubjectsView.vue";
-const allSubjects = ref(false);
-const week = ref("");
-function registerSubject() {
-  settingsStore.registerCurrentSubject();
-  week.value = "";
-}
-function onTabKey(event: KeyboardEvent) {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  event.preventDefault();
-  allSubjects.value = event.key === "Home" ? false : event.key === "End" ? true : !allSubjects.value;
-  document.getElementById(allSubjects.value ? "timetable-tab" : "schedule-tab")?.focus();
-}
 const route = useRoute();
 const router = useRouter();
 const settingsStore = useSettingsStore();
@@ -548,7 +523,6 @@ async function loadCalendarData() {
 
 let layoutRequest = 0;
 watch(storeSelectedYear, async year => {
-  week.value = "";
   const request = ++layoutRequest;
   calendarLayout.value = null;
   if (!year) return;
@@ -1076,11 +1050,6 @@ function hideDeliveryPopover() {
   margin: 6px 0 0 0;
 }
 
-.view-switch { display:flex; gap:16px; padding:0 10px; margin-bottom:12px; border-bottom:1px solid #cddbe6; }
-.view-switch button { border:0; border-bottom:3px solid transparent; background:transparent; color:#526579; font:inherit; padding:10px 12px; cursor:pointer; }
-.view-switch button[aria-selected=true] { border-bottom-color:#1463a2; color:#144d79; font-weight:700; }
-.view-switch button:hover { background:#eaf2f9; }
-.view-switch button:focus-visible { outline:2px solid #1463a2; outline-offset:-2px; }
 .main-container {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);

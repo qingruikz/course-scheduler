@@ -37,10 +37,6 @@ async function name(page:Page,value:string) {
   await page.locator("#subject").press("Tab");
 }
 async function generate(page:Page) { await page.locator(".generate-button").click(); }
-async function register(page:Page) {
-  await page.getByRole("button", {name:"時間割に登録", exact:true}).click();
-}
-async function all(page:Page) { await page.getByRole("tab",{name:"時間割",exact:true}).press("Enter"); }
 async function direct(page:Page, offline=false) {
   await page.locator(".ics-button").click();
   await page.locator(".btn-next").click();
@@ -50,40 +46,22 @@ async function direct(page:Page, offline=false) {
   await page.locator(".close-button").click();
   return file;
 }
-async function collision(page:Page,offline=false) {
+async function checkTwoPeriods(page:Page,offline=false) {
   await name(page,"数学");
   await page.getByText("週2回",{exact:true}).click();
   await page.locator(".slot-day-select").last().selectOption("1");
   await page.locator(".slot-period-select").last().selectOption("2");
   await generate(page);
-  await register(page);
-  const a=expand(await direct(page,offline));
-  expect(a).toEqual(["20270419","20270426","20270510"].flatMap(d=>[d+"T085000",d+"T104000"]).concat("20270517T085000"));
-  await name(page,"英語");
-  await page.getByText("週1回",{exact:true}).click();
-  await page.locator(".slot-period-select").first().selectOption("2");
-  await generate(page);
-  await register(page);
-  await all(page);
-  const issues=page.locator("#issues");
-  await expect(issues.locator("button")).toHaveCount(3);
-  for(const d of ["04-19","04-26","05-10"]) await expect(issues).toContainText(d);
-  await page.getByLabel("指定日を含む週").fill("2027-05-17");
-  await expect(page.locator(".export")).toBeDisabled();
-  await page.locator(".subjects button").last().click();
-  await page.locator(".slot-period-select").first().selectOption("3");
-  await expect(page.locator(".schedule-date")).toHaveCount(0);
-  await generate(page);
-  await all(page);
-  await expect(page.locator(".toolbar strong")).toContainText("2027-05-17");
-  const batch=expand(unfold(await download(page,page.locator(".export"))));
-  expect(batch).toHaveLength(14);
-  await page.locator(".subjects button").last().click();
-  expect(batch).toEqual(a.concat(expand(await direct(page,offline))).sort());
+  expect(expand(await direct(page,offline))).toEqual(
+    ["20270419","20270426","20270510"].flatMap(d=>[d+"T085000",d+"T104000"]).concat("20270517T085000"),
+  );
 }
-test("whole year check, 4+3, three conflicts and 14 merged",async({page})=>{
+test("single course export preserves two periods on the same day",async({page})=>{
   await page.goto("./");
-  await collision(page);
+  await expect(page.locator("#semester")).toBeVisible();
+  await expect(page.getByRole("tab", {name:"時間割", exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button", {name:"時間割に登録", exact:true})).toHaveCount(0);
+  await checkTwoPeriods(page);
 });
 for (const zone of ["Asia/Tokyo","America/Los_Angeles"]) test("winter, spring, views "+zone,async({browser,baseURL})=>{
   const page=await browser.newPage({timezoneId:zone});
@@ -126,7 +104,8 @@ test("isolated file offline",async({page,context},info)=>{
     await generate(page);
     await expect(page.locator(".official-month-background").first()).toHaveCSS("background-image",/data:image\/png/);
   }
-  await collision(page,true);
+  await checkTwoPeriods(page,true);
+  await page.getByText("週1回",{exact:true}).click();
   await page.selectOption("#semester","4学期");
   await page.selectOption(".slot-day-select","2");
   await generate(page);
@@ -297,69 +276,6 @@ test("phone link from QR flow and academic calendar",async({page,context,baseURL
   }
   await phone.close();
 });
-test("narrow layout, partial Sunday and on-demand",async({page})=>{
-  await page.setViewportSize({width:390,height:844});
-  await page.goto("./");
-  await all(page);
-  await expect(page.locator(".export")).toBeDisabled();
-  await page.getByRole("tab",{name:"スケジュール生成"}).click();
-  await name(page,"非常に長い科目名・地域経済学入門演習と実践");
-  await page.selectOption("#semester","夏期集中授業期間");
-  await generate(page);
-  await page.locator(".official-day-cell").filter({hasText:"2027/8/8"}).first().click();
-  await page.locator(".btn-add-slot").click();
-  await page.locator(".btn-add-slot").click();
-  await page.locator(".modal-overlay .slot-delivery-trigger").last().click();
-  await page.locator(".slot-delivery-option").last().click();
-  await page.locator(".modal-overlay .btn-confirm").click();
-  await register(page);
-  await all(page);
-  await expect(page.locator("thead th").last()).toContainText("2限 ・ 配信1回");
-  await expect(page.locator("tbody tr").last().locator("button")).toHaveCount(1);
-  await expect(page.locator(".export")).toBeDisabled();
-  await expect(page.locator(".subjects")).toContainText("3/7");
-  expect(await page.locator(".scroll").evaluate(el=>el.scrollWidth>el.clientWidth)).toBe(true);
-  await page.locator(".subjects button").press("Enter");
-  expect(expand(await direct(page))).toHaveLength(3);
-});
-
-test("empty delivery and manual edits must stop a batch",async({page})=>{
-  await page.goto("./");
-  await name(page,"配信");
-  await page.locator(".slot-delivery-trigger").first().click();
-  await page.locator(".slot-delivery-option").last().click();
-  await generate(page);
-  await page.locator(".ics-button").click();
-  await page.locator(".slot-od-one-row .toggle-switch-slider").click();
-  await page.locator(".btn-next").click();
-  await register(page);
-  await all(page);
-  await expect(page.locator(".export")).toBeDisabled();
-  await expect(page.locator(".subjects")).toContainText("出力 0回");
-  await page.getByRole("tab",{name:"スケジュール生成"}).click();
-  await name(page,"集中");
-  await page.selectOption("#semester","夏期集中授業期間");
-  await generate(page);
-  await register(page);
-  const cell=page.locator(".official-day-cell").filter({hasText:"2027/8/4"}).first();
-  for(const n of [1,5,7]) {
-    await cell.click();
-    while(await page.locator(".modal-overlay .slot-row").count()<n) await page.locator(".btn-add-slot").click();
-    await page.locator(".modal-overlay .btn-confirm").click();
-    for(const btn of [".generate-button",".btn-reset"]) {
-      await page.locator(btn).click();
-      await page.locator(".confirm-modal-content .btn-cancel").click();
-      await expect(page.locator(".schedule-date")).toHaveCount(n);
-    }
-    await all(page);
-    if(n<7) await expect(page.locator(".export")).toBeDisabled();
-    else expect(expand(unfold(await download(page,page.locator(".export"))))).toHaveLength(7);
-    await page.locator(".subjects button").last().click();
-  }
-  await generate(page);
-  await page.locator(".confirm-modal-content .btn-confirm").click();
-  await expect(page.locator(".schedule-date")).toHaveCount(0);
-});
 test("slow old layout, repeated switches, failure recovery and clipboard",async({page,context})=>{
   await context.grantPermissions(["clipboard-read","clipboard-write"]);
   let release!:()=>void;
@@ -374,41 +290,12 @@ test("slow old layout, repeated switches, failure recovery and clipboard",async(
   await expect(page.locator(".official-month-background").first()).toHaveCSS("background-image",/calendar_2027_preview.png/);
   await page.getByText("14回",{exact:true}).click();
   await generate(page);
-  await register(page);
-  await all(page);
-  await expect(page.locator(".export")).toBeDisabled();
-  await expect(page.locator(".subjects")).toContainText("不足");
-  await page.locator(".subjects button").click();
+  await expect(page.locator(".schedule-date")).toHaveCount(0);
   await page.getByText("7回",{exact:true}).click();
   await expect(page.locator(".schedule-date")).toHaveCount(7);
   await page.locator(".export-button").click();
   await page.getByText("クリップボードにコピー",{exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toContain("04月19日");
-});
-
-test("register a named late-term course and recover from an empty week", async ({page}) => {
-  await page.goto("./");
-  await name(page, "財政学2");
-  await page.selectOption("#semester", "後期");
-  await page.selectOption(".slot-day-select", "2");
-  await page.getByText("14回", {exact:true}).click();
-  await generate(page);
-  await all(page);
-  await expect(page.locator(".subjects button")).toHaveCount(0);
-  await page.getByRole("tab", {name:"スケジュール生成"}).click();
-  await register(page);
-  await all(page);
-  await expect(page.getByRole("tabpanel").getByRole("combobox")).toHaveCount(0);
-  await expect(page.locator(".subjects")).toContainText("14/14");
-  await expect(page.locator("tbody button").first()).toContainText("財政学2");
-  await page.getByLabel("指定日を含む週").fill("2027-11-08");
-  await expect(page.getByText("この週に授業はありません。")).toBeVisible();
-  await page.getByRole("button", {name:"次の授業週"}).click();
-  await expect(page.locator("tbody button").first()).toContainText("財政学2");
-  await page.getByLabel("指定日を含む週").fill("2027-11-08");
-  await page.getByRole("tab", {name:"スケジュール生成"}).click();
-  await all(page);
-  await expect(page.locator("tbody button").first()).toContainText("財政学2");
 });
 
 test("intensive share, Google and Outlook files, delete and long link fallback",async({page,context,browser})=>{

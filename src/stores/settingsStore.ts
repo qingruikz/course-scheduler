@@ -64,7 +64,6 @@ function emptyYear() {
   subjectSettings[""] = defaultSubjectSettings();
   return {
     subjectList: [] as string[],
-    registeredSubjects: [] as string[],
     currentSubject: "",
     subjectSettings,
     failures: Object.create(null) as Record<string, { signature: string; message: string }>,
@@ -79,7 +78,7 @@ export function signature(s: SubjectSettings) {
     s.classSlots.map(slot => [slot.dayOfWeek, slot.deliveryType, slot.period])]);
 }
 
-export function failureFor(year: YearSettings, name: string) {
+function failureFor(year: YearSettings, name: string) {
   const failed = year.failures[name];
   const settings = year.subjectSettings[name];
   return failed && settings && failed.signature === signature(settings) ? failed.message : "";
@@ -148,12 +147,6 @@ function parseSettings(json: string, currentYear: number, available: number[]) {
     throw new Error("科目一覧が不正です。");
   const entry = emptyYear();
   entry.subjectList = d.subjectList;
-  if (d.registeredSubjects !== undefined && (!Array.isArray(d.registeredSubjects) ||
-      new Set(d.registeredSubjects).size !== d.registeredSubjects.length ||
-      d.registeredSubjects.some(name => !d.subjectList.includes(name)))) {
-    throw new Error("時間割の登録科目が不正です。");
-  }
-  entry.registeredSubjects = d.registeredSubjects ?? [...d.subjectList];
   entry.currentSubject = d.currentSubject;
   for (const name of [...d.subjectList, ""]) {
     if (!Object.prototype.hasOwnProperty.call(d.subjectSettings, name)) {
@@ -228,16 +221,10 @@ export const useSettingsStore = defineStore("settings", {
       this.subjectSettings[key] = s;
       this.active.currentSubject = key;
     },
-    registerCurrentSubject() {
-      const name = this.currentSubject;
-      if (!name || this.active.registeredSubjects.includes(name)) return;
-      this.active.registeredSubjects.push(name);
-    },
     removeSubject(name: string) {
       if (!name || !this.subjectList.includes(name)) return;
       if (this.currentSubject === name) this.active.currentSubject = "";
       this.active.subjectList = this.subjectList.filter(s => s !== name);
-      this.active.registeredSubjects = this.active.registeredSubjects.filter(subject => subject !== name);
       delete this.subjectSettings[name];
       delete this.active.results[name];
       delete this.active.failures[name];
@@ -253,7 +240,6 @@ export const useSettingsStore = defineStore("settings", {
       const payload: SettingsExport = {
         version: SETTINGS_EXPORT_VERSION,
         subjectList: [...this.subjectList],
-        registeredSubjects: [...this.active.registeredSubjects],
         currentSubject: this.currentSubject,
         subjectSettings: Object.create(null) as Record<string, SubjectSettings>,
         calendarIcsOptions: this.calendarIcsOptions
